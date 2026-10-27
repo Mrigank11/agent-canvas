@@ -64,10 +64,9 @@ export function summarize(root: Node) {
     if (n.tag === "Ask" && !n.attrs.answer) openAsks++;
     if (n.tag === "Bluf" && !bluf) bluf = n.text;
   });
-  const claimsDone =
-    root.attrs.status === "done" ||
-    (steps > 0 && open === 0 && root.attrs.status !== "blocked" && root.attrs.status !== "working") ||
-    DONE_WORD.test(bluf);
+  // an explicit working/blocked status is authoritative; wording in the Bluf only counts when nothing declares otherwise and no step is open
+  const declared = root.attrs.status === "working" || root.attrs.status === "blocked";
+  const claimsDone = root.attrs.status === "done" || (!declared && open === 0 && (steps > 0 || DONE_WORD.test(bluf)));
   return { steps, doneSteps: done, openSteps: open, activeSteps: active, openAsks, claimsDone };
 }
 

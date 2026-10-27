@@ -32,9 +32,18 @@ test("done and idle is simply Done", () => {
 test("claims of done come from status, all-steps-done, or the Bluf", () => {
   assert.ok(summarize(canvas(`<Steps><Step state="done">a</Step></Steps>`)).claimsDone === false); // status=working wins
   assert.ok(summarize(canvas(`<Steps><Step state="done">a</Step></Steps>`, "waiting")).claimsDone);
-  assert.ok(summarize(canvas(`<Bluf>All done, PR is up.</Bluf>`)).claimsDone);
+  assert.ok(summarize(canvas(`<Bluf>All done, PR is up.</Bluf>`, "waiting")).claimsDone);
   assert.ok(!summarize(canvas(`<Bluf>Not done yet.</Bluf>`)).claimsDone);
   assert.ok(!summarize(canvas(`<Bluf>Abandoned.</Bluf><Steps><Step state="active">a</Step></Steps>`, "waiting")).claimsDone);
+});
+
+test("an explicit working status beats done wording in the Bluf", () => {
+  const c = canvas(`<Bluf>Backend is done and tested offline. Building the UI now.</Bluf><Steps><Step state="done">a</Step><Step state="active">b</Step><Step state="pending">c</Step></Steps>`);
+  assert.equal(summarize(c).claimsDone, false);
+  const v = checkHonesty(c, facts({ toolCallsSinceUpdate: 5, canvasUpdatedAt: NOW - 20_000 }));
+  assert.deepEqual(codes(v), []);
+  assert.equal(v.label, "Working");
+  assert.equal(summarize(canvas(`<Bluf>All done.</Bluf>`, "blocked")).claimsDone, false);
 });
 
 test("stale: running with many calls or minutes since the last update", () => {
