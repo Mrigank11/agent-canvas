@@ -82,6 +82,14 @@ What the plugin can see (Paseo 0.12, Claude Code only): the start from Claude's 
 - The relay key is minted on first start at `<daemon home>/agent-canvas/relay.key` (0600).
 - Listening: `127.0.0.1` plus the tailnet address (the Tailscale CGNAT range) by default, not `0.0.0.0`. `AGENT_CANVAS_BIND` takes a comma-separated list (`0.0.0.0` for every interface, as before).
 
+## Needs-you gate and stale reminder (labels)
+
+Both are opt-in per agent by label; an agent without them behaves as before.
+
+**`canvas.strict=on`: the needs-you gate.** A write that would leave an open blocking `<Ask>` (or status `waiting`/`blocked`) is refused unless the top level is, in order: `<Bluf>`, `<Markdown>` blocks with the ids `issue`, `impact`, `context`, `changes`, `fix`, the `<Ask>`, then only closed `<Collapse>` blocks. Caps (characters of visible text): Bluf 280, issue 500, impact 500, context 800, changes 1200, fix 800. No code fence, diff or file path outside a closed fold. The same crews also cannot `append` to the top level of the canvas (`code: "root_append"`); every accepted write returns a note when the canvas has more than 8 top-level blocks or a section is over its cap. A refusal changes nothing and is HTTP 422 with `{ok:false, message, code:"needs_you_structure", missing, outOfOrder, extra, tooLong, code_in_open, problems, template}` (MCP: the same text). The last refusal is kept per agent as `lastRejection` in `/api/fm/summary` (`{code, at, error, errors, message, missing, outOfOrder}`) and cleared by the next accepted write.
+
+**`canvas.nudge=on`: the stale reminder.** When a running agent's canvas is Stale, the plugin steers one short message into it ("rewrite the sections, don't append"), at most 3 per run and 10 minutes apart. It never sends while a tool call is running, a permission prompt is open (a steer denies a pending permission), a question is open, or the canvas says done. Independent of the label, an agent inside one tool call that has run a minute or more shows "in a long step" instead of Stale.
+
 ## Who gets a canvas (configuration)
 
 Precedence: **per-agent override, then the global switch, then the default.** One resolver, `shared/config.ts` (`resolveCanvas`), unit-tested for every combination.

@@ -259,7 +259,7 @@ export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updated
   const jobs = visibleJobs({ background: view.background, runState: run }, now);
   const bg = bgFacts(jobs, run, now);
   const calls = Math.max(0, view.callsNow - view.callsAtUpdate);
-  const verdict = checkHonesty(view.tree, { runState: run, canvasUpdatedAt: view.updatedAt, toolCallsSinceUpdate: calls, now, background: bg });
+  const verdict = checkHonesty(view.tree, { runState: run, canvasUpdatedAt: view.updatedAt, toolCallsSinceUpdate: calls, now, background: bg, runningCall: view.activity ? { name: view.activity.name, startedAt: view.activity.startedAt } : null });
   const asks = summarize(view.tree).openAsks;
   const facts: StatusPlan["facts"] = [];
   const activity = activityPlan(view, now);
@@ -268,6 +268,7 @@ export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updated
   // a job that finished while the agent was idle and has not woken it yet
   const fin = run === "idle" ? jobs.filter((j) => j.state === "done" && j.endedAt != null && j.endedAt > view.lastActivityAt).sort((a, b) => b.endedAt! - a.endedAt!)[0] : undefined;
   if (fin) facts.unshift({ text: `Background job finished ${ago(now - fin.endedAt!)} ago · agent will pick it up` });
+  if (verdict.longStep) facts.push({ text: `in a long step · ${ago(verdict.longStep.seconds * 1000)}`, signal: "run" });
   facts.push({ text: `active ${ago(now - view.lastActivityAt)} ago` });
   facts.push({ text: view.updatedAt == null ? "canvas never written (auto canvas)" : `canvas updated ${ago(now - view.updatedAt)} ago` });
   facts.push({ text: `${calls} tool call${calls === 1 ? "" : "s"} since` });

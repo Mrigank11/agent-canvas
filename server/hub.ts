@@ -7,10 +7,11 @@ import { autoCanvas, type AutoItem } from "../shared/auto.ts";
 import { BG_MONITOR_STARTED, BG_SHELL_STARTED, classifyActivity, oneLine, parseExitCode, type ActivityCall, type RecentCall } from "../shared/ui-spec.ts";
 import { findNode, parseCanvas, patchCanvas, serialize, walk, type Node, type PatchOp } from "../shared/canvas.ts";
 import { type BgJob, type CanvasView } from "../shared/contract.ts";
-import type { RunState } from "../shared/honesty.ts";
+import { checkHonesty, summarize, type RunState } from "../shared/honesty.ts";
 import { statusPlan } from "../shared/plan.ts";
+import { HEADLINE, checkNeedsYou, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
 import { Assets } from "./render/assets.ts";
-import { LABEL_KEY, RELAY_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
+import { LABEL_KEY, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type Handle = ReturnType<PaseoApi["agents"]["ref"]>;
@@ -35,7 +36,18 @@ export type FmSummary = {
   bluf: string; steps: { done: number; total: number; current: string | null };
   openAsks: { id: string; question: string; options: { value: string; label: string }[]; blocking: boolean; pending?: string }[];
   updatedAt: number | null; runState: RunState; activity: CanvasView["activity"]; url: string; agentUrl: string | null; auto: boolean;
+  /** The agent is inside one long tool call, not ignoring its canvas. */
+  longStep?: boolean;
+  /** Reminders sent to the agent this run, and when the last one went. */
+  nudges?: { count: number; lastAt: number | null };
+  /** The last write the structure gate refused (cleared by the next accepted write); null otherwise. */
+  lastRejection: { code: string; at: number; /** the full refusal text, template included */ error: string; errors: string[]; /** same as error, kept for older readers */ message: string; missing?: string[]; outOfOrder?: string[] } | null;
 };
+
+/** A refused write: the messages, and for the structure gate the machine-readable detail (the deck keys on `gate.code`). */
+export type Refusal = { ok: false; errors: string[]; gate?: Rejection | RootAppendRejection };
+/** The reminder to a stale agent (see `nudge`). */
+export const NUDGE = { max: 3, spacingMs: 10 * 60_000 };
 
 const isRunState = (s: string): s is RunState => ["initializing", "idle", "running", "error", "closed"].includes(s);
 
@@ -148,6 +160,17 @@ export class Hub {
   private recipeSent = new Set<string>();
   /** Relay mode (label canvas.relay=<agentId>): a pick is sent to that agent instead of the crew. `task` is the fm.task label, for the message. */
   private relay = new Map<string, { to: string; task?: string }>();
+  /** Crews dispatched with canvas.strict=on (the needs-you gate) and canvas.nudge=on (the stale reminder). */
+  private strict = new Set<string>();
+  private nudgeOn = new Set<string>();
+  /** Agents whose labels were read successfully, so a first write knows whether it is strict. */
+  private labelsRead = new Set<string>();
+  /** Reminders sent per agent this run, and when the last one went. The count resets when the run ends. */
+  private nudged = new Map<string, { count: number; lastAt: number | null }>();
+  /** Permission requests an agent is waiting on (a steer would deny them). */
+  private perms = new Map<string, Set<string>>();
+  /** The last write the gate refused, per agent; cleared by the next accepted write. */
+  private rejected = new Map<string, NonNullable<FmSummary["lastRejection"]>>();
   /** Bumped on every change to an agent's view, so a consumer can skip the ones it already has. */
   private revs = new Map<string, number>();
   /** Agents whose first turn has started (the recipe must not overtake the initial prompt), and those still waiting for one. */
@@ -190,7 +213,7 @@ export class Hub {
     try {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay] }));
+      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn] }));
       renameSync(tmp, this.o.stateFile);
     } catch (e) { this.o.log(`persist failed: ${(e as Error).message}`); }
   }
@@ -206,6 +229,8 @@ export class Hub {
       this.ovLabel = new Map(s.ovLabel ?? []);
       this.recipeSent = new Set(s.recipeSent ?? []);
       this.relay = new Map(s.relay ?? []);
+      this.strict = new Set(s.strict ?? []);
+      this.nudgeOn = new Set(s.nudgeOn ?? []);
     } catch {}
   }
 
@@ -280,6 +305,19 @@ export class Hub {
     if (this.recipeWanted.delete(agentId)) void this.ensureTools(agentId, true);
   }
 
+  /** The run ended: the reminder budget is for one run. */
+  turnEnded(agentId: string) { const n = this.nudged.get(agentId); if (n) n.count = 0; }
+  /** A permission prompt opened or closed. A message to the agent while one is open would deny it, so no reminder is sent. */
+  permission(agentId: string, requestId: string, open: boolean) {
+    let set = this.perms.get(agentId);
+    if (open) { if (!set) this.perms.set(agentId, (set = new Set())); set.add(requestId); }
+    else if (set) { set.delete(requestId); if (!set.size) this.perms.delete(agentId); }
+  }
+  private permissionPending(agentId: string): boolean {
+    if (this.perms.get(agentId)?.size) return true;
+    try { return this.api?.agents.ref(agentId).current?.()?.attentionReason === "permission"; } catch { return false; }
+  }
+
   /** An agent that should have the canvas but was not given the MCP tools gets the plain-HTTP recipe, once. */
   async ensureTools(agentId: string, now = true) {
     if (!this.api || !this.o.recipe || this.recipeSent.has(agentId)) return;
@@ -300,8 +338,20 @@ export class Hub {
       const o = parseOverride(a?.labels?.[LABEL_KEY]);
       if (o !== (this.ovLabel.get(agentId) ?? null)) this.setOverride(agentId, o, "label");
       this.learnRelay(agentId, a?.labels);
+      this.learnFlag(this.strict, agentId, a?.labels?.[STRICT_LABEL]);
+      this.learnFlag(this.nudgeOn, agentId, a?.labels?.[NUDGE_LABEL]);
+      if (a) this.labelsRead.add(agentId);
     } catch { /* an agent whose record cannot be read (a provider that is too old) is simply left alone */ }
   }
+
+  private learnFlag(set: Set<string>, agentId: string, raw: unknown) {
+    const on = parseOverride(raw) === "on";
+    if (on === set.has(agentId)) return;
+    if (on) set.add(agentId); else set.delete(agentId);
+    this.persist();
+  }
+  /** This crew's canvas is held to the needs-you structure (label canvas.strict=on). */
+  isStrict(agentId: string): boolean { return this.strict.has(agentId); }
 
   private learnRelay(agentId: string, labels: Record<string, string> | undefined | null) {
     const to = labels?.[RELAY_LABEL]?.trim();
@@ -331,6 +381,8 @@ export class Hub {
    * Anything that would fail there anyway (off, unparseable, no canvas) is left for them to report.
    */
   async prepare(agentId: string, change: { source: string } | { ops: PatchOp[] }): Promise<{ ok: true; notes: string[] } | { ok: false; errors: string[] }> {
+    // the first write must know whether the crew is strict, and the label is only readable once the agent exists
+    if (!this.labelsRead.has(agentId)) await this.learnLabels(agentId);
     let root: Node | null = null;
     if ("source" in change) { const r = parseCanvas(change.source); if (r.ok) root = r.root; }
     else { const cur = this.authored.get(agentId); const r = cur && change.ops.length ? patchCanvas(cur.source, change.ops) : null; if (r?.ok) root = r.root; }
@@ -338,30 +390,53 @@ export class Hub {
   }
 
   /** canvas_set: replace the canvas. */
-  set(agentId: string, source: string): { ok: true; ids: string[]; notes: string[] } | { ok: false; errors: string[] } {
+  set(agentId: string, source: string): { ok: true; ids: string[]; notes: string[] } | Refusal {
     if (!this.resolved(agentId).tools) return { ok: false, errors: ["the canvas is off for this agent (if it was only just created with canvas=on, wait a few seconds and retry)"] };
     const r = parseCanvas(source);
     if (!r.ok) return { ok: false, errors: r.errors.map((e) => `${e.line ? `line ${e.line}: ` : ""}${e.message}`) };
     const rich = this.assets.check(r.root, this.cwdOf(agentId));
     if (!rich.ok) return { ok: false, errors: rich.errors };
+    const gate = this.gate(agentId, r.root);
+    if (!gate.ok) return gate;
     this.authored.set(agentId, { source: r.root, updatedAt: this.now(), callsAtUpdate: this.callCount(agentId) });
     const ids: string[] = [];
     walk(r.root, (n) => ids.push(n.id));
     this.changed(agentId);
-    return { ok: true, ids, notes: rich.notes };
+    return { ok: true, ids, notes: [...rich.notes, ...gate.notes] };
   }
   /** canvas_patch: atomic. */
-  patch(agentId: string, ops: PatchOp[]): { ok: true; notes: string[] } | { ok: false; errors: string[] } {
+  patch(agentId: string, ops: PatchOp[]): { ok: true; notes: string[] } | Refusal {
     if (!this.resolved(agentId).tools) return { ok: false, errors: ["the canvas is off for this agent (if it was only just created with canvas=on, wait a few seconds and retry)"] };
     const cur = this.authored.get(agentId);
     if (!cur) return { ok: false, errors: ["there is no canvas yet: call canvas_set first"] };
+    if (this.strict.has(agentId)) {
+      const ra = rootAppendRejection(cur.source.id, ops as { parent?: string; append?: string }[]);
+      if (ra) return this.refuse(agentId, ra.code, ra.problems, ra);
+    }
     const r = patchCanvas(cur.source, ops);
     if (!r.ok) return { ok: false, errors: r.errors.map((e) => e.message) };
     const rich = this.assets.check(r.root, this.cwdOf(agentId));
     if (!rich.ok) return { ok: false, errors: rich.errors };
+    const gate = this.gate(agentId, r.root);
+    if (!gate.ok) return gate;
     this.authored.set(agentId, { source: r.root, updatedAt: this.now(), callsAtUpdate: this.callCount(agentId) });
     this.changed(agentId);
-    return { ok: true, notes: rich.notes };
+    return { ok: true, notes: [...rich.notes, ...gate.notes] };
+  }
+
+  /** The needs-you gate: for a strict crew, a canvas that asks the human must have the structure. Also yields the size notes. */
+  private gate(agentId: string, root: Node): { ok: true; notes: string[] } | Refusal {
+    if (!this.strict.has(agentId)) return { ok: true, notes: [] };
+    const rej = checkNeedsYou(root);
+    if (rej) return this.refuse(agentId, rej.code, [HEADLINE, ...(rej.missing.length ? [`Missing: ${rej.missing.join(", ")}.`] : []), ...rej.problems], rej);
+    this.rejected.delete(agentId);
+    return { ok: true, notes: sizeNotes(root) };
+  }
+  private refuse(agentId: string, code: string, errors: string[], gate: Refusal["gate"]): Refusal {
+    const error = `${errors.join("\n")}${gate && "template" in gate ? `\n\nTemplate:\n${gate.template}` : ""}`;
+    this.rejected.set(agentId, { code, at: this.now(), error, errors, message: error, missing: gate && "missing" in gate ? gate.missing : undefined, outOfOrder: gate && "outOfOrder" in gate ? gate.outOfOrder : undefined });
+    this.changed(agentId);
+    return { ok: false, errors, gate };
   }
   /** The agent's workspace folder, from the creation hook or Paseo's record; null until one is known. */
   cwdOf(agentId: string): string | null {
@@ -521,12 +596,42 @@ export class Hub {
       l.currentTool = running?.kind === "tool" ? running.label : null;
       this.fails.delete(agentId);
       this.changed(agentId);
+      this.maybeNudge(agentId);
     } catch (e) {
       const n = (this.fails.get(agentId)?.n ?? 0) + 1;
       // 3 s (an agent still being created), then 30 s, 1 min, 2 min ... capped at 15 min; only the first failure is logged
       this.fails.set(agentId, { n, retryAt: this.now() + (n === 1 ? 3_000 : Math.min(30_000 * 2 ** (n - 2), 15 * 60_000)) });
       if (n === 1) this.o.log(`refresh ${agentId} failed (retrying with backoff, not logged again): ${(e as Error).message}`);
     } finally { this.busy.delete(agentId); }
+  }
+
+  /**
+   * The stale reminder (label canvas.nudge=on). One short steer when the canvas has fallen behind a running agent, at most
+   * NUDGE.max per run and NUDGE.spacingMs apart. Never while: a tool call is running (a long build cannot answer, and the
+   * steer would only queue), a permission prompt is open (a steer DENIES it), a question is open, or the canvas says done.
+   */
+  maybeNudge(agentId: string) {
+    if (!this.nudgeOn.has(agentId)) return;
+    const cur = this.authored.get(agentId);
+    const l = this.live.get(agentId);
+    if (!cur || !l || l.runState !== "running" || l.activity) return;
+    const sum = summarize(cur.source);
+    if (sum.claimsDone || sum.openAsks > 0 || this.permissionPending(agentId)) return;
+    const now = this.now();
+    const calls = Math.max(0, l.callIds.size - cur.callsAtUpdate);
+    const verdict = checkHonesty(cur.source, { runState: l.runState, canvasUpdatedAt: cur.updatedAt, toolCallsSinceUpdate: calls, now, runningCall: null });
+    if (!verdict.flags.some((f) => f.code === "stale")) return;
+    const st = this.nudged.get(agentId) ?? { count: 0, lastAt: null };
+    if (st.count >= NUDGE.max || (st.lastAt != null && now - st.lastAt < NUDGE.spacingMs)) return;
+    this.nudged.set(agentId, { count: st.count + 1, lastAt: now });
+    const url = `${this.o.localBase}/api/canvas/${agentId}`;
+    const mins = Math.max(1, Math.round((now - cur.updatedAt) / 60_000));
+    const text = `Canvas reminder (${st.count + 1} of ${NUDGE.max}): your canvas has not changed for ${calls} tool calls and ${mins} min. Rewrite the sections that are out of date, don't append: patch the Bluf and the active step now (curl -s -X POST ${url}/patch -H 'content-type: application/json' -d '[{"id":"<id>","text":"…"}]'), then carry on. This is the plugin, not the captain.`;
+    this.changed(agentId);
+    void this.send(agentId, text).catch((e) => {
+      this.nudged.set(agentId, { count: st.count, lastAt: st.lastAt });
+      this.o.log(`reminder to ${agentId} failed: ${(e as Error).message}`);
+    });
   }
 
   /**
@@ -669,6 +774,9 @@ export class Hub {
       agentId, rev: live ? this.revs.get(agentId) ?? 0 : arch!.rev, archived: !live, title: v.title,
       verdict: { label: sp.label, flags: sp.flags.map((f) => ({ signal: f.signal, text: f.text })), needsYou: sp.label === "Needs you" },
       bluf, steps: { done, total, current }, openAsks, updatedAt: v.updatedAt, runState: v.runState, activity: v.activity, url: v.url, agentUrl: v.agentUrl, auto: v.auto,
+      longStep: sp.facts.some((f) => f.text.startsWith("in a long step")),
+      nudges: { count: this.nudged.get(agentId)?.count ?? 0, lastAt: this.nudged.get(agentId)?.lastAt ?? null },
+      lastRejection: this.rejected.get(agentId) ?? null,
     };
   }
 

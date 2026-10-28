@@ -96,6 +96,9 @@ export default function contribute(server: PluginServerContext) {
     server.on(name, (e, ctx) => {
       hub.capture(ctx, name);
       if (name === "agent.turn_started") hub.turnStarted(e.agent.id);
+      if (name === "agent.turn_ended") hub.turnEnded(e.agent.id);
+      if (name === "agent.permission_requested") hub.permission(e.agent.id, (e as { request: { id?: string } }).request.id ?? "?", true);
+      if (name === "agent.permission_resolved") hub.permission(e.agent.id, (e as { requestId: string }).requestId, false);
       hub.noteAgent(e.agent.id, e.agent.title, e.agent.workspaceId, e.agent.cwd);
     });
   }

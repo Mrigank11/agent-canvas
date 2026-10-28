@@ -11,6 +11,10 @@ export const ENV_KEY = "AGENT_CANVAS";
 export const LABEL_KEY = "canvas";
 /** Label `canvas.relay=<agentId>`: a pick on the agent's canvas goes to that agent (the first mate) to deliver, not to the agent. */
 export const RELAY_LABEL = "canvas.relay";
+/** Label `canvas.strict=on`: this crew's canvas must have the needs-you structure before it asks the human anything (see needs-you.ts), and may not append at the top level. */
+export const STRICT_LABEL = "canvas.strict";
+/** Label `canvas.nudge=on`: a canvas that goes stale while the agent runs earns it a short reminder (at most 3, 10 minutes apart). Off unless set. */
+export const NUDGE_LABEL = "canvas.nudge";
 /** Label `fm.task`: the task the agent works on, used to name it in a relayed pick. */
 export const TASK_LABEL = "fm.task";
 

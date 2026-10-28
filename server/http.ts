@@ -131,10 +131,10 @@ export function startHttp(hub: Hub, port: number, hosts: string | string[], log:
             let ops: PatchOp[];
             try { ops = JSON.parse(raw); } catch { return json(res, 400, { ok: false, errors: ["body must be a JSON array of ops"] }); }
             const r = await callTool(hub, agentId, "canvas_patch", { ops });
-            return json(res, r.isError ? 422 : 200, { ok: !r.isError, message: r.content[0].text });
+            return json(res, r.isError ? 422 : 200, { ok: !r.isError, message: r.content[0].text, ...("gate" in r && r.gate ? r.gate : {}) });
           }
           const r = await callTool(hub, agentId, "canvas_set", { source: raw });
-          return json(res, r.isError ? 422 : 200, { ok: !r.isError, message: r.content[0].text });
+          return json(res, r.isError ? 422 : 200, { ok: !r.isError, message: r.content[0].text, ...("gate" in r && r.gate ? r.gate : {}) });
         }
         // A pick from a served page (its token) or from anything holding the relay key. Nothing else is accepted.
         if (path === "/api/answer") {

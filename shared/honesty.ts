@@ -14,6 +14,8 @@ export type Facts = {
   now: number;
   /** The agent's background jobs (already normalised by `bgFacts`). Absent for a provider that has none. */
   background?: BgFacts;
+  /** The tool call running right now and when it started (ms epoch), null when none. A long one is not the agent ignoring its canvas. */
+  runningCall?: { name: string; startedAt: number } | null;
 };
 
 /** What the verdict needs to know about background jobs. */
@@ -33,7 +35,7 @@ export function bgFacts(jobs: readonly BgJobLike[], runState: RunState, now: num
   return { running: dead ? 0 : jobs.filter((j) => j.state === "running").length, failed };
 }
 
-export type Flag = { code: "agent-error" | "agent-closed" | "done-but-running" | "job-running" | "job-failed" | "stale" | "idle-unfinished" | "needs-you" | "ask-pending"; severity: "info" | "warn" | "error"; text: string };
+export type Flag = { code: "agent-error" | "agent-closed" | "done-but-running" | "job-running" | "job-failed" | "long-step" | "stale" | "idle-unfinished" | "needs-you" | "ask-pending"; severity: "info" | "warn" | "error"; text: string };
 
 export type Verdict = {
   flags: Flag[];
@@ -42,12 +44,14 @@ export type Verdict = {
   needsYou: boolean;
   /** Background jobs an idle agent is waiting on (the label is Waiting when this is above zero and nothing outranks it). */
   waitingOn: number;
+  /** The agent is inside one long tool call (a build, a test run): it cannot update its canvas until the call ends. Null when it is not. */
+  longStep: { name: string; seconds: number } | null;
   /** One word for badges and lists. */
   label: "Error" | "Needs you" | "Disputed" | "Waiting" | "Stale" | "Working" | "Done" | "Idle" | "Closed";
 };
 
 /** Thresholds, exported so tests and the demo can read them. */
-export const THRESHOLDS = { doneButRunningSeconds: 10, doneButRunningCalls: 2, staleCalls: 8, staleSeconds: 180 };
+export const THRESHOLDS = { doneButRunningSeconds: 10, doneButRunningCalls: 2, staleCalls: 8, staleSeconds: 180, longStepSeconds: 60 };
 
 const DONE_WORD = /(^|[^a-z])(?<!not )(done|completed?|finished|shipped)([^a-z]|$)/i;
 
@@ -82,9 +86,12 @@ export function checkHonesty(root: Node, facts: Facts): Verdict {
   if (facts.runState === "closed") flags.push({ code: "agent-closed", severity: "info", text: "The agent is closed. This is its last canvas." });
 
   const authored = facts.canvasUpdatedAt != null;
+  const callSecs = facts.runningCall ? Math.max(0, (facts.now - facts.runningCall.startedAt) / 1000) : 0;
+  const longStep = running && authored && facts.runningCall && callSecs >= THRESHOLDS.longStepSeconds ? { name: facts.runningCall.name, seconds: Math.round(callSecs) } : null;
+  if (longStep && !s.claimsDone) flags.push({ code: "long-step", severity: "info", text: `In a long step: ${longStep.name} has been running ${Math.round(callSecs / 60)} min, so the canvas cannot be updated until it ends.` });
   if (authored && s.claimsDone && running && (calls >= THRESHOLDS.doneButRunningCalls || secs >= THRESHOLDS.doneButRunningSeconds)) {
     flags.push({ code: "done-but-running", severity: "warn", text: `Canvas says done, but Paseo shows the agent still running (${calls} tool call${calls === 1 ? "" : "s"}, ${Math.round(secs)}s since the last update).` });
-  } else if (authored && running && !s.claimsDone && (calls >= THRESHOLDS.staleCalls || secs >= THRESHOLDS.staleSeconds)) {
+  } else if (authored && running && !s.claimsDone && (calls >= THRESHOLDS.staleCalls || secs >= THRESHOLDS.staleSeconds) && !longStep) {
     flags.push({ code: "stale", severity: "warn", text: `May be stale: ${calls} tool calls and ${Math.round(secs / 60)} min since the last update.` });
   }
   if (authored && idle && !s.claimsDone && s.openSteps > 0 && s.openAsks === 0 && !(facts.background?.running)) { // an agent waiting on a job is expected to have steps left
@@ -115,5 +122,5 @@ export function checkHonesty(root: Node, facts: Facts): Verdict {
   const has = (c: Flag["code"]) => flags.some((f) => f.code === c);
   const dim = facts.runState === "error" || facts.runState === "closed";
   const label: Verdict["label"] = has("agent-error") ? "Error" : facts.runState === "closed" ? "Closed" : needsYou ? "Needs you" : has("done-but-running") || has("job-running") || has("job-failed") ? "Disputed" : waitingOn > 0 ? "Waiting" : has("stale") ? "Stale" : running ? "Working" : s.claimsDone ? "Done" : "Idle";
-  return { flags, dim, needsYou, waitingOn, label };
+  return { flags, dim, needsYou, waitingOn, longStep: longStep && !s.claimsDone ? longStep : null, label };
 }
