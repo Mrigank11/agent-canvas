@@ -9,7 +9,7 @@ import { findNode, parseCanvas, patchCanvas, serialize, walk, type Node, type Pa
 import { type BgJob, type CanvasView } from "../shared/contract.ts";
 import { checkHonesty, summarize, type RunState } from "../shared/honesty.ts";
 import { statusPlan } from "../shared/plan.ts";
-import { HEADLINE, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
+import { HEADLINE, asksHuman, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
 import { Assets } from "./render/assets.ts";
 import { LABEL_KEY, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
 
@@ -428,7 +428,7 @@ export class Hub {
   private gate(agentId: string, root: Node): { ok: true; notes: string[] } | Refusal {
     if (!this.strict.has(agentId)) return { ok: true, notes: [] };
     const rej = checkStrict(root);
-    if (rej) return this.refuse(agentId, rej.code, [HEADLINE, ...(rej.missing.length ? [`Missing: ${rej.missing.join(", ")}.`] : []), ...rej.problems], rej);
+    if (rej) return this.refuse(agentId, rej.code, [...(asksHuman(root) ? [HEADLINE] : []), ...(rej.missing.length ? [`Missing: ${rej.missing.join(", ")}.`] : []), ...rej.problems], rej);
     this.rejected.delete(agentId);
     return { ok: true, notes: sizeNotes(root) };
   }
