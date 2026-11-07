@@ -13,6 +13,13 @@ export const LABEL_KEY = "canvas";
 export const RELAY_LABEL = "canvas.relay";
 /** Label `canvas.strict=on`: this crew's canvas must have the needs-you structure before it asks the human anything (see needs-you.ts), and may not append at the top level. */
 export const STRICT_LABEL = "canvas.strict";
+/** Label `canvas.kind=issue|plan|research|explainer|review`: only `issue` (and an unlabelled crew) keeps the strict needs-you structure; every other kind is a free-form canvas, no structure check at all. */
+export const KIND_LABEL = "canvas.kind";
+/** Does this `canvas.kind` label value leave the canvas free-form? Absent, empty or `issue` = strict-capable (unchanged). */
+export function isFreeKind(raw: unknown): boolean {
+  const k = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return k !== "" && k !== "issue";
+}
 /** Label `canvas.nudge=on`: a canvas that goes stale while the agent runs earns it a short reminder (at most 3, 10 minutes apart). Off unless set. */
 export const NUDGE_LABEL = "canvas.nudge";
 /** Label `fm.task`: the task the agent works on, used to name it in a relayed pick. */

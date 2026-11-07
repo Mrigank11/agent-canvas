@@ -398,3 +398,35 @@ test("recap: the summary lifts it out as {asked, did}, and the embedded card lea
   assert.match(renderCanvas(v, 0, {}), /Found the cause/);
   assert.doesNotMatch(renderCanvas(v, 0, { embed: true }), /Found the cause|You asked/);
 });
+
+test("hub: canvas.kind other than issue leaves a strict-labelled crew free-form; issue and unlabelled stay strict", async () => {
+  for (const kind of ["plan", "research", "explainer", "review", "Plan"]) {
+    const { h } = await crew({ canvas: "on", "canvas.strict": "on", "canvas.kind": kind });
+    // a figure above the ask, no sections, no recap, 10 top-level blocks, a top-level append: all accepted, no notes
+    const free = `<Canvas title="T" status="waiting"><Bluf>Pick one.</Bluf>${Array.from({ length: 10 }, (_, i) => `<Markdown id="m${i}">see src/app.ts</Markdown>`).join("")}<Svg id="fig" alt="a"><svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg></Svg><Ask id="q1" question="Go?" blocking><Option value="y">Yes</Option></Ask></Canvas>`;
+    const r = h.set("c1", free);
+    assert.equal(r.ok, true, kind + JSON.stringify(r));
+    assert.deepEqual(r.ok && r.notes, []);
+    assert.equal(h.isStrict("c1"), false);
+    assert.equal(h.patch("c1", [{ parent: "canvas1", append: `<Markdown id="late">more</Markdown>` }]).ok, true);
+  }
+  for (const kind of ["issue", "", undefined]) {
+    const labels: Record<string, string> = { canvas: "on", "canvas.strict": "on" };
+    if (kind !== undefined) labels["canvas.kind"] = kind;
+    const { h } = await crew(labels);
+    const bad = h.set("c1", ASKING_BARE);
+    assert.equal(bad.ok, false, String(kind));
+    assert.equal((bad as any).gate.code, "needs_you_structure");
+  }
+});
+
+test("brief snippet: a free kind drops the strict ask-order rules and keeps the recap request; issue and no kind keep them", async () => {
+  const { briefSnippet } = await import("../server/recipe.ts");
+  for (const k of [undefined, "issue"]) assert.match(briefSnippet(6790, k), /Asking the human: .*first rewrite the canvas into this order/);
+  for (const k of ["plan", "research", "explainer", "review"]) {
+    const t = briefSnippet(6790, k);
+    assert.doesNotMatch(t, /Asking the human:|needs_you_structure/);
+    assert.match(t, /free-form/);
+    assert.match(t, /id="recap"/);
+  }
+});
