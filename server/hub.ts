@@ -11,7 +11,7 @@ import { checkHonesty, summarize, type RunState } from "../shared/honesty.ts";
 import { statusPlan } from "../shared/plan.ts";
 import { HEADLINE, asksHuman, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
 import { Assets } from "./render/assets.ts";
-import { LABEL_KEY, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
+import { LABEL_KEY, KIND_LABEL, isFreeKind, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type Handle = ReturnType<PaseoApi["agents"]["ref"]>;
@@ -163,6 +163,8 @@ export class Hub {
   /** Crews dispatched with canvas.strict=on (the needs-you gate) and canvas.nudge=on (the stale reminder). */
   private strict = new Set<string>();
   private nudgeOn = new Set<string>();
+  /** Crews with a canvas.kind other than issue: free-form, the strict gate does not apply to them. */
+  private freeKind = new Set<string>();
   /** Agents whose labels were read successfully, so a first write knows whether it is strict. */
   private labelsRead = new Set<string>();
   /** Reminders sent per agent this run, and when the last one went. The count resets when the run ends. */
@@ -213,7 +215,7 @@ export class Hub {
     try {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn] }));
+      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn], freeKind: [...this.freeKind] }));
       renameSync(tmp, this.o.stateFile);
     } catch (e) { this.o.log(`persist failed: ${(e as Error).message}`); }
   }
@@ -231,6 +233,7 @@ export class Hub {
       this.relay = new Map(s.relay ?? []);
       this.strict = new Set(s.strict ?? []);
       this.nudgeOn = new Set(s.nudgeOn ?? []);
+      this.freeKind = new Set(s.freeKind ?? []);
     } catch {}
   }
 
@@ -340,10 +343,17 @@ export class Hub {
       this.learnRelay(agentId, a?.labels);
       this.learnFlag(this.strict, agentId, a?.labels?.[STRICT_LABEL]);
       this.learnFlag(this.nudgeOn, agentId, a?.labels?.[NUDGE_LABEL]);
+      this.learnKind(agentId, a?.labels?.[KIND_LABEL]);
       if (a) this.labelsRead.add(agentId);
     } catch { /* an agent whose record cannot be read (a provider that is too old) is simply left alone */ }
   }
 
+  private learnKind(agentId: string, raw: unknown) {
+    const free = isFreeKind(raw);
+    if (free === this.freeKind.has(agentId)) return;
+    if (free) this.freeKind.add(agentId); else this.freeKind.delete(agentId);
+    this.persist();
+  }
   private learnFlag(set: Set<string>, agentId: string, raw: unknown) {
     const on = parseOverride(raw) === "on";
     if (on === set.has(agentId)) return;
@@ -351,7 +361,7 @@ export class Hub {
     this.persist();
   }
   /** This crew's canvas is held to the needs-you structure (label canvas.strict=on). */
-  isStrict(agentId: string): boolean { return this.strict.has(agentId); }
+  isStrict(agentId: string): boolean { return this.strict.has(agentId) && !this.freeKind.has(agentId); }
 
   private learnRelay(agentId: string, labels: Record<string, string> | undefined | null) {
     const to = labels?.[RELAY_LABEL]?.trim();
@@ -409,7 +419,7 @@ export class Hub {
     if (!this.resolved(agentId).tools) return { ok: false, errors: ["the canvas is off for this agent (if it was only just created with canvas=on, wait a few seconds and retry)"] };
     const cur = this.authored.get(agentId);
     if (!cur) return { ok: false, errors: ["there is no canvas yet: call canvas_set first"] };
-    if (this.strict.has(agentId)) {
+    if (this.isStrict(agentId)) {
       const ra = rootAppendRejection(cur.source.id, ops as { parent?: string; append?: string }[]);
       if (ra) return this.refuse(agentId, ra.code, ra.problems, ra);
     }
@@ -426,7 +436,7 @@ export class Hub {
 
   /** The needs-you gate: for a strict crew, a canvas that asks the human must have the structure. Also yields the size notes. */
   private gate(agentId: string, root: Node): { ok: true; notes: string[] } | Refusal {
-    if (!this.strict.has(agentId)) return { ok: true, notes: [] };
+    if (!this.isStrict(agentId)) return { ok: true, notes: [] };
     const rej = checkStrict(root);
     if (rej) return this.refuse(agentId, rej.code, [...(asksHuman(root) ? [HEADLINE] : []), ...(rej.missing.length ? [`Missing: ${rej.missing.join(", ")}.`] : []), ...rej.problems], rej);
     this.rejected.delete(agentId);
