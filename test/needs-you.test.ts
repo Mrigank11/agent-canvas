@@ -4,7 +4,8 @@ import { Hub, NUDGE } from "../server/hub.ts";
 import { callTool } from "../server/mcp.ts";
 import { startHttp } from "../server/http.ts";
 import { parseCanvas } from "../shared/canvas.ts";
-import { CAPS, RECAP_CAP, checkNeedsYou, checkStrict, sizeNotes } from "../shared/needs-you.ts";
+import { renderCanvas } from "../server/html.ts";
+import { CAPS, recapOf, RECAP_CAP, checkNeedsYou, checkStrict, sizeNotes } from "../shared/needs-you.ts";
 import { checkHonesty, type Facts } from "../shared/honesty.ts";
 
 const root = (src: string) => { const r = parseCanvas(src); assert.ok(r.ok, JSON.stringify((r as any).errors)); return (r as any).root; };
@@ -386,4 +387,14 @@ test("recap: a strict crew's HTTP refusal names it, and the template carries it"
   assert.match(bad.errors.join(), /recap/);
   assert.match(bad.gate.template, /id="recap"/);
   assert.equal(h.set("c1", GOOD()).ok, true);
+});
+
+test("recap: the summary lifts it out as {asked, did}, and the embedded card leaves it to the host page", async () => {
+  const { h } = await crew({ canvas: "on", "canvas.strict": "on" });
+  assert.equal(h.set("c1", GOOD()).ok, true);
+  assert.deepEqual(h.summary("c1")!.recap, { asked: "Fix the build.", did: "Found the cause." });
+  assert.equal(recapOf(root(`<Canvas title="T" status="working"><Bluf>b</Bluf></Canvas>`)), null);
+  const v = h.view("c1")!;
+  assert.match(renderCanvas(v, 0, {}), /Found the cause/);
+  assert.doesNotMatch(renderCanvas(v, 0, { embed: true }), /Found the cause|You asked/);
 });

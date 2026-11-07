@@ -3,6 +3,7 @@
 // esc(); there is no innerHTML path for agent text and no script in the output.
 import { planBlocks, rowPlan, selfStatus, statusPlan, type BlockPlan } from "../shared/plan.ts";
 import { PAGE_CONTENT_WIDTH, gridColumns } from "../shared/ui-spec.ts";
+import { RECAP_ID } from "../shared/needs-you.ts";
 import type { CanvasView } from "../shared/contract.ts";
 import { COMPONENT_CSS, badge, bar, button, chip, cssVars, delta, esc, glyphCircle, jobChip, meta, sd, slabel, statusLine, stepRow, ticks } from "./ui-html.ts";
 import type { Node } from "../shared/canvas.ts";
@@ -95,7 +96,10 @@ export function renderBlocks(root: Node, agentId: string, ctx: RenderCtx = {}): 
 export function renderCanvas(v: CanvasView, now: number, ctx: RenderCtx = {}): string {
   const sp = statusPlan(v, now);
   const me = selfStatus(v, sp.label);
-  const blocks = renderBlocks(v.tree, v.agentId, ctx);
+  // embedded, the recap is shown by the host page (the deck lifts it out of the canvas into a strip on the card)
+  const blocks = ctx.embed
+    ? planBlocks(v.tree).filter((p) => !(p.kind === "markdown" && p.id === RECAP_ID)).map((p) => renderPlan(p, v.agentId, ctx)).join("")
+    : renderBlocks(v.tree, v.agentId, ctx);
   const card = `<article class="canvas${sp.dim ? " dim" : ""}"><div class="sheet">${statusLine(sp, ctx.embed ? `cv-${esc(v.agentId)}` : undefined)}<div class="trow dimmable"><span class="title">${esc(v.title)}</span>${meta(`· ${me.text}`, me.contradicted ? "c-warn" : "")}${v.agentUrl ? `<span style="margin-left:auto"><a href="${esc(v.agentUrl)}" target="_blank" rel="noopener noreferrer">Open agent in Paseo ↗</a></span>` : ""}</div><div class="sheet dimmable">${blocks || '<span class="c-idle">Nothing yet.</span>'}</div></div></article>`;
   return ctx.embed ? `<div class="acv">${card}</div>` : card;
 }

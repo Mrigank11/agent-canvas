@@ -9,7 +9,7 @@ import { findNode, parseCanvas, patchCanvas, serialize, walk, type Node, type Pa
 import { type BgJob, type CanvasView } from "../shared/contract.ts";
 import { checkHonesty, summarize, type RunState } from "../shared/honesty.ts";
 import { statusPlan } from "../shared/plan.ts";
-import { HEADLINE, checkStrict, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
+import { HEADLINE, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
 import { Assets } from "./render/assets.ts";
 import { LABEL_KEY, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
 
@@ -33,7 +33,7 @@ export type HubOptions = { log: (m: string) => void; stateFile: string | null; p
 export type FmSummary = {
   agentId: string; rev: number; archived: boolean; title: string;
   verdict: { label: string; flags: { signal: string; text: string }[]; needsYou: boolean };
-  bluf: string; steps: { done: number; total: number; current: string | null };
+  bluf: string; /* the "You asked / I did" recap block, lifted out for the deck; null when the canvas has none */ recap: { asked: string; did: string } | null; steps: { done: number; total: number; current: string | null };
   openAsks: { id: string; question: string; options: { value: string; label: string }[]; blocking: boolean; pending?: string }[];
   updatedAt: number | null; runState: RunState; activity: CanvasView["activity"]; url: string; agentUrl: string | null; auto: boolean;
   /** The agent is inside one long tool call, not ignoring its canvas. */
@@ -773,7 +773,7 @@ export class Hub {
     return {
       agentId, rev: live ? this.revs.get(agentId) ?? 0 : arch!.rev, archived: !live, title: v.title,
       verdict: { label: sp.label, flags: sp.flags.map((f) => ({ signal: f.signal, text: f.text })), needsYou: sp.label === "Needs you" },
-      bluf, steps: { done, total, current }, openAsks, updatedAt: v.updatedAt, runState: v.runState, activity: v.activity, url: v.url, agentUrl: v.agentUrl, auto: v.auto,
+      bluf, recap: recapOf(v.tree), steps: { done, total, current }, openAsks, updatedAt: v.updatedAt, runState: v.runState, activity: v.activity, url: v.url, agentUrl: v.agentUrl, auto: v.auto,
       longStep: sp.facts.some((f) => f.text.startsWith("in a long step")),
       nudges: { count: this.nudged.get(agentId)?.count ?? 0, lastAt: this.nudged.get(agentId)?.lastAt ?? null },
       lastRejection: this.rejected.get(agentId) ?? null,

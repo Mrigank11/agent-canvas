@@ -24,6 +24,14 @@ export const RECAP_ID = "recap";
 export const RECAP_CAP = 500;
 const RECAP_ASKED = /you asked\b/i;
 const RECAP_DID = /\bi did\b/i;
+/** The recap's two halves as plain text, or null when the canvas has none (or it lacks a half). */
+export function recapOf(root: Node): { asked: string; did: string } | null {
+  const n = root.children.find((c) => c.id === RECAP_ID && c.tag === "Markdown");
+  if (!n) return null;
+  const m = /you asked:\s*([\s\S]*?)\s*\bi did:\s*([\s\S]*)/i.exec(n.text.replace(/\*\*|__/g, ""));
+  const clean = (t: string) => t.replace(/\s+/g, " ").trim();
+  return m && clean(m[1]) && clean(m[2]) ? { asked: clean(m[1]), did: clean(m[2]) } : null;
+}
 /** Does this canvas have to carry the recap? (Asking, or finished.) */
 export function needsRecap(root: Node): boolean { return asksHuman(root) || root.attrs.status === "done"; }
 /** Problems with the recap block of a canvas that needs one; empty when fine or not needed. */
