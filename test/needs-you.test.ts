@@ -419,3 +419,14 @@ test("hub: canvas.kind other than issue leaves a strict-labelled crew free-form;
     assert.equal((bad as any).gate.code, "needs_you_structure");
   }
 });
+
+test("brief snippet: a free kind drops the strict ask-order rules and keeps the recap request; issue and no kind keep them", async () => {
+  const { briefSnippet } = await import("../server/recipe.ts");
+  for (const k of [undefined, "issue"]) assert.match(briefSnippet(6790, k), /Asking the human: .*first rewrite the canvas into this order/);
+  for (const k of ["plan", "research", "explainer", "review"]) {
+    const t = briefSnippet(6790, k);
+    assert.doesNotMatch(t, /Asking the human:|needs_you_structure/);
+    assert.match(t, /free-form/);
+    assert.match(t, /id="recap"/);
+  }
+});

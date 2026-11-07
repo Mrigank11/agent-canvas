@@ -31,3 +31,18 @@ Be honest: a Paseo-owned strip above your canvas shows your real run state, and 
 To ask the human something, add an <Ask> and END YOUR TURN: the answer arrives as your next message. Never keep working while waiting.
 Recap: when you ask the human something or set status="done", the canvas needs a top-level <Markdown id="recap"> right after the <Bluf>, saying "**You asked:** …" (the captain's latest request, in their terms) and "**I did:** …" (what you did about it), at most 500 characters in all. The deck lifts it out of the canvas and shows it on top of your card. A crew marked strict has a write that lacks it rejected.
 Asking the human: when you ask anything (an open blocking <Ask> or status waiting/blocked), first rewrite the canvas into this order, top level only: <Bluf> (one or two plain sentences), then <Markdown> blocks with the ids issue, impact, context (the components involved), changes (by component, in behaviour, no code), fix (the plan), then the <Ask>, then only closed <Collapse> blocks (e.g. "Done so far"). Keep each short (Bluf 280 characters, issue and impact 500, context and fix 800, changes 1200) and put no code, diff or file path outside a closed <Collapse>. A crew marked strict has a write that breaks this rejected with code needs_you_structure, listing what is missing, and the template. Rewrite a section in place ({id, text}) rather than appending to the top of the canvas; append only inside a list, the Steps or the "Done so far" fold.`;
+
+/**
+ * The vocabulary for a free-form canvas (`canvas.kind` other than issue): the strict "Recap" and "Asking the human" rules are
+ * replaced by one line that asks for the recap without enforcing it and sets no required structure.
+ */
+export function freeVocabDoc(doc: string = VOCAB_DOC): string {
+  const free = `Layout: this canvas is free-form, like any page: no required sections or order, open content is fine above an <Ask>. Still lead with the <Bluf> and keep one <Markdown id="recap"> right after it ("**You asked:** …" and "**I did:** …", at most 500 characters in all) so the card strip above your canvas has something to show; it is not enforced.`;
+  const out: string[] = [];
+  let put = false;
+  for (const line of doc.split("\n")) {
+    if (/^(Recap:|Asking the human:)/.test(line)) { if (!put) { out.push(free); put = true; } continue; }
+    out.push(line);
+  }
+  return out.join("\n");
+}
