@@ -4,7 +4,7 @@ import { Hub, NUDGE } from "../server/hub.ts";
 import { callTool } from "../server/mcp.ts";
 import { startHttp } from "../server/http.ts";
 import { parseCanvas } from "../shared/canvas.ts";
-import { CAPS, checkNeedsYou, sizeNotes } from "../shared/needs-you.ts";
+import { CAPS, RECAP_CAP, checkNeedsYou, checkStrict, sizeNotes } from "../shared/needs-you.ts";
 import { checkHonesty, type Facts } from "../shared/honesty.ts";
 
 const root = (src: string) => { const r = parseCanvas(src); assert.ok(r.ok, JSON.stringify((r as any).errors)); return (r as any).root; };
@@ -13,6 +13,7 @@ const root = (src: string) => { const r = parseCanvas(src); assert.ok(r.ok, JSON
 const GOOD = (o: { ask?: string; status?: string; extra?: string; issue?: string; after?: string; order?: string[] } = {}) => {
   const sec: Record<string, string> = {
     bluf: `<Bluf>The build fails on two services. Pick a fix.</Bluf>`,
+    recap: `<Markdown id="recap">**You asked:** Fix the build.\n\n**I did:** Found the cause.</Markdown>`,
     issue: `<Markdown id="issue">${o.issue ?? "The build skips the shared types."}</Markdown>`,
     impact: `<Markdown id="impact">Deploys are blocked.</Markdown>`,
     context: `<Markdown id="context">The web app and the shared library.</Markdown>`,
@@ -20,7 +21,7 @@ const GOOD = (o: { ask?: string; status?: string; extra?: string; issue?: string
     fix: `<Markdown id="fix">1. Include them. 2. Rebuild.</Markdown>`,
     ask: o.ask ?? `<Ask id="q1" question="Go ahead?" blocking><Option value="y">Yes</Option></Ask>`,
   };
-  const order = o.order ?? ["bluf", "issue", "impact", "context", "changes", "fix", "ask"];
+  const order = o.order ?? ["bluf", "recap", "issue", "impact", "context", "changes", "fix", "ask"];
   return `<Canvas title="T" status="${o.status ?? "waiting"}">${order.map((k) => sec[k]).join("")}${o.extra ?? ""}${o.after ?? `<Collapse title="Done so far"><Steps><Step id="s1" state="done">read</Step></Steps></Collapse>`}</Canvas>`;
 };
 
@@ -93,9 +94,9 @@ test("gate: code, a diff or a file path in the open is refused; in a closed fold
   assert.equal(checkNeedsYou(root(folded)), null);
 });
 
-test("size notes: more than 8 top-level blocks, or a section over its cap, is a note and never a refusal", () => {
-  const many = root(`<Canvas title="T" status="working">${Array.from({ length: 9 }, (_, i) => `<Markdown id="m${i}">x</Markdown>`).join("")}</Canvas>`);
-  assert.match(sizeNotes(many)[0], /9 top-level blocks/);
+test("size notes: more than 9 top-level blocks, or a section over its cap, is a note and never a refusal", () => {
+  const many = root(`<Canvas title="T" status="working">${Array.from({ length: 10 }, (_, i) => `<Markdown id="m${i}">x</Markdown>`).join("")}</Canvas>`);
+  assert.match(sizeNotes(many)[0], /10 top-level blocks/);
   assert.match(sizeNotes(root(GOOD({ issue: "x".repeat(CAPS.issue + 5) }))).join(), /"issue" is 505 characters/);
   assert.deepEqual(sizeNotes(root(GOOD())), []);
 });
@@ -180,9 +181,9 @@ test("hub: a top-level append is refused for a strict crew, even on a canvas tha
 
 test("hub: the size note comes back on an accepted strict write", async () => {
   const { h } = await crew({ canvas: "on", "canvas.strict": "on" });
-  const r = h.set("c1", `<Canvas title="T" status="working">${Array.from({ length: 9 }, (_, i) => `<Markdown id="m${i}">x</Markdown>`).join("")}</Canvas>`);
+  const r = h.set("c1", `<Canvas title="T" status="working">${Array.from({ length: 10 }, (_, i) => `<Markdown id="m${i}">x</Markdown>`).join("")}</Canvas>`);
   assert.equal(r.ok, true);
-  assert.match((r as any).notes.join(), /9 top-level blocks/);
+  assert.match((r as any).notes.join(), /10 top-level blocks/);
 });
 
 test("hub: the label is read before the first write (prepare), so a crew cannot slip a bare question in first", async () => {
@@ -357,4 +358,32 @@ test("nudge: a failed send gives the reminder back, so it is retried", async () 
   fail = false;
   c.h.maybeNudge("c1");
   assert.equal(nudges(c).length, 1);
+});
+
+const RECAP = `<Markdown id="recap">**You asked:** Fix the build.\n\n**I did:** Found the cause.</Markdown>`;
+const DONE = (mid: string) => `<Canvas title="T" status="done"><Bluf>Shipped.</Bluf>${mid}<Markdown id="m">ok</Markdown></Canvas>`;
+
+test("recap: required on an asking canvas and on a done one, not on a working one", () => {
+  assert.equal(checkStrict(root(GOOD())), null);
+  const noRecap = checkStrict(root(GOOD().replace(RECAP, "")))!;
+  assert.match(noRecap.problems.join("\n"), /recap is missing/);
+  assert.equal(checkStrict(root(DONE(RECAP))), null);
+  assert.match(checkStrict(root(DONE("")))!.problems.join(), /recap is missing/);
+  assert.equal(checkStrict(root(`<Canvas title="T" status="working"><Bluf>b</Bluf></Canvas>`)), null);
+});
+
+test("recap: needs both labels, a cap, and a place before the Ask", () => {
+  const only = (t: string) => `<Markdown id="recap">${t}</Markdown>`;
+  assert.match(checkStrict(root(DONE(only("**You asked:** x"))))!.problems.join(), /both/);
+  assert.match(checkStrict(root(DONE(only("**You asked:** x **I did:** " + "y".repeat(RECAP_CAP)))))!.problems.join(), /cap is 500/);
+  assert.match(checkStrict(root(GOOD({ order: ["bluf", "issue", "impact", "context", "changes", "fix", "ask", "recap"] })))!.problems.join(), /before the Ask/);
+});
+
+test("recap: a strict crew's HTTP refusal names it, and the template carries it", async () => {
+  const { h } = await crew({ canvas: "on", "canvas.strict": "on" });
+  const bad = h.set("c1", GOOD().replace(RECAP, "")) as any;
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(), /recap/);
+  assert.match(bad.gate.template, /id="recap"/);
+  assert.equal(h.set("c1", GOOD()).ok, true);
 });

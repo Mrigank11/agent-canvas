@@ -15,9 +15,32 @@ const PROSE = ["issue", "impact", "context", "changes", "fix"] as const;
 /** Characters of visible text per section (figure bodies - Svg, Diagram, Chart, Diff - do not count). */
 export const CAPS: Record<Exclude<Section, "ask">, number> = { bluf: 280, issue: 500, impact: 500, context: 800, changes: 1200, fix: 800 };
 /** A note (not a refusal) once the canvas has more top-level blocks than this. */
-export const MAX_TOP_LEVEL = 8;
+export const MAX_TOP_LEVEL = 9;
 
 export const CODE = "needs_you_structure";
+
+/** The recap block: a top-level Markdown with this id, required on a strict crew's canvas when it asks the human or is done. */
+export const RECAP_ID = "recap";
+export const RECAP_CAP = 500;
+const RECAP_ASKED = /you asked\b/i;
+const RECAP_DID = /\bi did\b/i;
+/** Does this canvas have to carry the recap? (Asking, or finished.) */
+export function needsRecap(root: Node): boolean { return asksHuman(root) || root.attrs.status === "done"; }
+/** Problems with the recap block of a canvas that needs one; empty when fine or not needed. */
+export function recapProblems(root: Node): string[] {
+  if (!needsRecap(root)) return [];
+  const idx = root.children.findIndex((n) => n.id === RECAP_ID);
+  const hint = `add <Markdown id="recap"> as a top-level block right after the Bluf: "**You asked:** <what the captain last asked, one or two lines>" then "**I did:** <what you did about it, one or two lines>" (max ${RECAP_CAP} characters)`;
+  if (idx < 0) return [`the recap is missing: ${hint}`];
+  const n = root.children[idx];
+  const out: string[] = [];
+  const text = visibleText(n);
+  if (n.tag !== "Markdown" || !RECAP_ASKED.test(text) || !RECAP_DID.test(text)) out.push(`the recap must be a <Markdown id="recap"> with both "**You asked:**" and "**I did:**": ${hint}`);
+  if (text.length > RECAP_CAP) out.push(`"recap" is ${text.length} characters, the cap is ${RECAP_CAP}: cut it`);
+  const ask = root.children.findIndex((c) => c.tag === "Ask");
+  if (ask >= 0 && idx > ask) out.push('"recap" must come before the Ask, right after the Bluf');
+  return out;
+}
 export const ROOT_APPEND_CODE = "root_append";
 
 /** What a refusal carries, as JSON on the HTTP reply. The deck keys on `code`. */
@@ -39,6 +62,9 @@ export type Rejection = {
 /** The skeleton a crew copies when it has to ask. */
 export const TEMPLATE = `<Canvas title="…" status="waiting">
   <Bluf>one or two plain sentences: the outcome, then what you need from the captain (max ${CAPS.bluf} characters)</Bluf>
+  <Markdown id="recap">**You asked:** the captain's latest request, in their terms (1-2 lines)
+
+**I did:** what you did about it (1-2 lines; max ${RECAP_CAP} characters in all)</Markdown>
   <Markdown id="issue">what is wrong, in 2-4 lines (max ${CAPS.issue})</Markdown>
   <Markdown id="impact">who or what it affects and what it costs if left (max ${CAPS.impact})</Markdown>
   <Markdown id="context">the components involved and how they fit (max ${CAPS.context})</Markdown>
@@ -93,6 +119,15 @@ export function sizeNotes(root: Node): string[] {
   return notes;
 }
 
+/** The strict-crew gate: the needs-you structure (when asking) plus the recap (when asking or done). Null when fine. */
+export function checkStrict(root: Node): Rejection | null {
+  const rej = checkNeedsYou(root);
+  const rp = recapProblems(root);
+  if (!rp.length) return rej;
+  if (rej) return { ...rej, problems: [...rej.problems, ...rp] };
+  return { code: CODE, missing: [], outOfOrder: [], extra: [], tooLong: [], code_in_open: [], problems: rp, template: TEMPLATE };
+}
+
 /** Check a canvas that asks the human. Returns null when it is fine (or does not ask). */
 export function checkNeedsYou(root: Node): Rejection | null {
   if (!asksHuman(root)) return null;
@@ -128,6 +163,7 @@ export function checkNeedsYou(root: Node): Rejection | null {
     const isFirstOfSection = s && found.get(s) === i;
     if (s === "ask") return;
     if (isFirstOfSection) return;
+    if (n.id === RECAP_ID && i < (lastAsk < 0 ? kids.length : lastAsk)) return; // the recap sits between the Bluf and the Ask
     // after the last Ask only closed Collapses are allowed; anything else not a section is extra
     if (i > lastAsk && lastAsk >= 0 && n.tag === "Collapse" && !n.attrs.open) return;
     extra.push(n.id);
