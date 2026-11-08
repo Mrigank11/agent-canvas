@@ -89,7 +89,7 @@ test("gate: code, a diff or a file path in the open is refused; in a closed fold
   assert.deepEqual(fence.code_in_open, [{ section: "issue", kind: "code fence" }]);
   assert.equal(checkNeedsYou(root(GOOD({ issue: "it breaks in src/server/hub.ts today" })))!.code_in_open[0].kind, "file path");
   assert.equal(checkNeedsYou(root(GOOD({ issue: "@@ -1,2 +1,3 @@\n-a\n+b" })))!.code_in_open[0].kind, "diff");
-  assert.equal(checkNeedsYou(root(GOOD().replace(/<Bluf>.*?<\/Bluf>/, "<Bluf>Fix is in src/app.ts</Bluf>")))!.code_in_open[0].section, "bluf");
+  assert.equal(checkNeedsYou(root(GOOD().replace(/<Bluf>.*?<\/Bluf>/, "<Bluf>Fix is in src/server/app.ts</Bluf>")))!.code_in_open[0].section, "bluf");
   assert.equal(checkNeedsYou(root(GOOD({ issue: "see https://example.com/docs/page.html and a/b" }))), null);
   const folded = GOOD({ after: `<Collapse title="Code"><Diff file="src/app.ts">@@ -1 +1 @@\n-a\n+b</Diff><Markdown id="m">in src/app.ts</Markdown></Collapse>` });
   assert.equal(checkNeedsYou(root(folded)), null);
@@ -417,7 +417,13 @@ test("hub: canvas.kind other than issue leaves a strict-labelled crew free-form;
     const bad = h.set("c1", done(`<Markdown id="m">Full report: report.md</Markdown>`));
     assert.equal(bad.ok, false, kind);
     assert.equal((bad as any).gate.code, "needs_you_structure");
-    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed in src/app.ts</Markdown>`)).ok, false);
+    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed in src/app.ts</Markdown>`)).ok, true, "one folder part, no backticks: not a path");
+    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed in \`src/app.ts\`</Markdown>`)).ok, false);
+    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed in src/server/app.ts</Markdown>`)).ok, false);
+    // a good write clears the recorded refusal
+    assert.equal(h.summary("c1")!.lastRejection?.code, "needs_you_structure");
+    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed.</Markdown>`)).ok, true);
+    assert.equal(h.summary("c1")!.lastRejection, null);
     assert.equal(h.set("c1", done(`<Markdown id="m">Done.</Markdown><Collapse title="Code"><Markdown id="c">src/app.ts, report.md</Markdown></Collapse>`)).ok, true);
     // a canvas that is neither asking nor done is not checked
     assert.equal(h.set("c1", `<Canvas title="T" status="working"><Bluf>Reading src/app.ts</Bluf></Canvas>`).ok, true);
@@ -455,6 +461,14 @@ test("pointers: a done or asking canvas that names report.md or a file path in t
   // code references inside a closed fold are fine, an open fold is not
   assert.equal(checkStrict(root(DONECV(`<Markdown id="n">Done.</Markdown>`, `<Collapse title="Code"><Markdown id="c">src/server/hub.ts and report.md</Markdown></Collapse>`))), null);
   assert.ok(checkStrict(root(DONECV(`<Collapse title="Code" open><Markdown id="c">src/server/hub.ts</Markdown></Collapse>`))));
+  // ordinary tech-stack and prose text is not a path
+  for (const t of ["a React/Next.js app", "TypeScript/Node.js and Vite/Bun.sh", "GPT-4/Claude.ai", "read/write.Done", "on/off.Then", "TCP/IP.", "pros/cons.", "iOS/macOS", "v1.2/v1.3", "and/or", "src/app", "12/34", "2026/11/08", "client/server.ts", "agent-canvas/SKILL.md", "**src/app.ts**"]) {
+    assert.equal(checkStrict(root(DONECV(`<Markdown id="n">We built ${t} today.</Markdown>`))), null, t);
+  }
+  // clear paths are still refused
+  for (const t of ["state/tasks/x/canvas.final.html", "./app.ts", "../x/y.md", "/etc/app.conf", "~/notes.md", "(state/tasks/x/canvas.final.html)", "`src/app.ts`", ".claude/skills/x.md"]) {
+    assert.ok(checkStrict(root(DONECV(`<Markdown id="n">See ${t} for it.</Markdown>`))), t);
+  }
   // a working canvas is not checked
   assert.equal(checkStrict(root(`<Canvas title="T" status="working"><Bluf>Reading src/app.ts and report.md</Bluf></Canvas>`)), null);
   // an asking canvas naming report.md is refused with the structure

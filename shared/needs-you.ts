@@ -85,9 +85,16 @@ export const TEMPLATE = `<Canvas title="…" status="waiting">
 const FIGURES = new Set(["Svg", "Diagram", "Chart", "Diff", "Image"]);
 const FENCE = /^\s*(```|~~~)/m;
 const HUNK = /^(@@ -\d+(,\d+)? \+\d+(,\d+)? @@|diff --git |--- a\/|\+\+\+ b\/)/m;
-// a path with a directory part and an extension: src/app.ts, ./server/hub.ts. URLs are removed first.
+// URLs are removed before the path check.
 const URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
-const PATH = /(?:^|[\s(`"'])(?:\.{1,2}\/|\/)?(?:[\w.@-]+\/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,4}\b/;
+const EXT = String.raw`[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,4}\b`;
+// Only text that clearly is a path counts, so tech-stack prose ("TypeScript/Node.js", "read/write.Done") passes: a leading dot, slash or tilde; two or more folder parts; or anything in backticks.
+const PATH_FORMS = [
+  new RegExp(String.raw`(?:^|[\s(\`"'])(?:\.{1,2}\/|\/|~\/|\.[\w@-]+\/)(?:[\w.@-]+\/)*${EXT}`),
+  new RegExp(String.raw`(?:^|[\s("'])(?:[\w.@-]+\/){2,}${EXT}`),
+  new RegExp(String.raw`\`(?:[\w.@~-]*\/)+${EXT}\``),
+];
+const PATH = { test: (t: string): boolean => PATH_FORMS.some((r) => r.test(t)) };
 
 /** The text a reader sees in a node, without figure bodies. */
 function visibleText(n: Node): string {

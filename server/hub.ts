@@ -440,6 +440,7 @@ export class Hub {
     if (!this.isStrict(agentId)) {
       const ptr = this.strict.has(agentId) ? checkPointers(root) : null;
       if (ptr) return this.refuse(agentId, ptr.code, ptr.problems, ptr);
+      this.rejected.delete(agentId);
       return { ok: true, notes: [] };
     }
     const rej = checkStrict(root);
