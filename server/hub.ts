@@ -448,7 +448,7 @@ export class Hub {
     return { ok: true, notes: sizeNotes(root) };
   }
   private refuse(agentId: string, code: string, errors: string[], gate: Refusal["gate"]): Refusal {
-    const error = `${errors.join("\n")}${gate && "template" in gate ? `\n\nTemplate:\n${gate.template}` : ""}`;
+    const error = `${errors.join("\n")}${gate && "template" in gate && gate.template ? `\n\nTemplate:\n${gate.template}` : ""}`;
     this.rejected.set(agentId, { code, at: this.now(), error, errors, message: error, missing: gate && "missing" in gate ? gate.missing : undefined, outOfOrder: gate && "outOfOrder" in gate ? gate.outOfOrder : undefined });
     this.changed(agentId);
     return { ok: false, errors, gate };
