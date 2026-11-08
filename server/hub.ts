@@ -9,7 +9,7 @@ import { findNode, parseCanvas, patchCanvas, serialize, walk, type Node, type Pa
 import { type BgJob, type CanvasView } from "../shared/contract.ts";
 import { checkHonesty, summarize, type RunState } from "../shared/honesty.ts";
 import { statusPlan } from "../shared/plan.ts";
-import { HEADLINE, asksHuman, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
+import { HEADLINE, asksHuman, checkPointers, checkStrict, recapOf, rootAppendRejection, sizeNotes, type RootAppendRejection, type Rejection } from "../shared/needs-you.ts";
 import { Assets } from "./render/assets.ts";
 import { LABEL_KEY, KIND_LABEL, isFreeKind, NUDGE_LABEL, RELAY_LABEL, STRICT_LABEL, TASK_LABEL, firstOverride, parseOverride, resolveCanvas, type CanvasPolicy, type Override, type Resolved } from "../shared/config.ts";
 
@@ -436,7 +436,12 @@ export class Hub {
 
   /** The needs-you gate: for a strict crew, a canvas that asks the human must have the structure. Also yields the size notes. */
   private gate(agentId: string, root: Node): { ok: true; notes: string[] } | Refusal {
-    if (!this.isStrict(agentId)) return { ok: true, notes: [] };
+    // a free-form kind has no structure to check, but it still may not point at a file: the canvas is the whole deliverable
+    if (!this.isStrict(agentId)) {
+      const ptr = this.strict.has(agentId) ? checkPointers(root) : null;
+      if (ptr) return this.refuse(agentId, ptr.code, ptr.problems, ptr);
+      return { ok: true, notes: [] };
+    }
     const rej = checkStrict(root);
     if (rej) return this.refuse(agentId, rej.code, [...(asksHuman(root) ? [HEADLINE] : []), ...(rej.missing.length ? [`Missing: ${rej.missing.join(", ")}.`] : []), ...rej.problems], rej);
     this.rejected.delete(agentId);

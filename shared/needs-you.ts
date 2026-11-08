@@ -146,6 +146,12 @@ export function pointerProblems(root: Node): string[] {
   return out;
 }
 
+/** The gate for a crew whose canvas kind is free-form (no structure, no recap): only the no-pointer check, as a refusal. Null when fine. */
+export function checkPointers(root: Node): Rejection | null {
+  const problems = pointerProblems(root);
+  return problems.length ? { code: CODE, missing: [], outOfOrder: [], extra: [], tooLong: [], code_in_open: [], problems, template: TEMPLATE } : null;
+}
+
 /** The strict-crew gate: the needs-you structure (when asking), the recap and the no-pointer check (when asking or done). Null when fine. */
 export function checkStrict(root: Node): Rejection | null {
   const rej = checkNeedsYou(root);

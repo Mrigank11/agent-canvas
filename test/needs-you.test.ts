@@ -403,12 +403,24 @@ test("hub: canvas.kind other than issue leaves a strict-labelled crew free-form;
   for (const kind of ["plan", "research", "explainer", "review", "Plan"]) {
     const { h } = await crew({ canvas: "on", "canvas.strict": "on", "canvas.kind": kind });
     // a figure above the ask, no sections, no recap, 10 top-level blocks, a top-level append: all accepted, no notes
-    const free = `<Canvas title="T" status="waiting"><Bluf>Pick one.</Bluf>${Array.from({ length: 10 }, (_, i) => `<Markdown id="m${i}">see src/app.ts</Markdown>`).join("")}<Svg id="fig" alt="a"><svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg></Svg><Ask id="q1" question="Go?" blocking><Option value="y">Yes</Option></Ask></Canvas>`;
+    const free = `<Canvas title="T" status="waiting"><Bluf>Pick one.</Bluf>${Array.from({ length: 10 }, (_, i) => `<Markdown id="m${i}">see the notes</Markdown>`).join("")}<Svg id="fig" alt="a"><svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg></Svg><Ask id="q1" question="Go?" blocking><Option value="y">Yes</Option></Ask></Canvas>`;
     const r = h.set("c1", free);
     assert.equal(r.ok, true, kind + JSON.stringify(r));
     assert.deepEqual(r.ok && r.notes, []);
     assert.equal(h.isStrict("c1"), false);
     assert.equal(h.patch("c1", [{ parent: "canvas1", append: `<Markdown id="late">more</Markdown>` }]).ok, true);
+  }
+  // ...but a free-form kind still may not point at a file: the canvas is the whole deliverable
+  for (const kind of ["plan", "research"]) {
+    const { h } = await crew({ canvas: "on", "canvas.strict": "on", "canvas.kind": kind });
+    const done = (body: string) => `<Canvas title="T" status="done"><Bluf>Done.</Bluf>${body}</Canvas>`;
+    const bad = h.set("c1", done(`<Markdown id="m">Full report: report.md</Markdown>`));
+    assert.equal(bad.ok, false, kind);
+    assert.equal((bad as any).gate.code, "needs_you_structure");
+    assert.equal(h.set("c1", done(`<Markdown id="m">Fixed in src/app.ts</Markdown>`)).ok, false);
+    assert.equal(h.set("c1", done(`<Markdown id="m">Done.</Markdown><Collapse title="Code"><Markdown id="c">src/app.ts, report.md</Markdown></Collapse>`)).ok, true);
+    // a canvas that is neither asking nor done is not checked
+    assert.equal(h.set("c1", `<Canvas title="T" status="working"><Bluf>Reading src/app.ts</Bluf></Canvas>`).ok, true);
   }
   for (const kind of ["issue", "", undefined]) {
     const labels: Record<string, string> = { canvas: "on", "canvas.strict": "on" };
