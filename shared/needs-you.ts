@@ -127,10 +127,29 @@ export function sizeNotes(root: Node): string[] {
   return notes;
 }
 
-/** The strict-crew gate: the needs-you structure (when asking) plus the recap (when asking or done). Null when fine. */
+// A canvas is the whole deliverable: the captain does not open files. So a canvas that asks or is done may not point at a
+// report file or any local file path in the open. Refused: the words report.md, and a path with a directory part and an
+// extension (src/app.ts). Not refused: URLs, anything inside a closed Collapse, figure bodies (Svg, Diagram, Chart, Diff, Image).
+const REPORT_FILE = /\breport\.md\b/i;
+/** Visible text of the nodes a reader sees without tapping: closed Collapses and figures are skipped. */
+function openText(n: Node): string {
+  if (FIGURES.has(n.tag) || (n.tag === "Collapse" && !n.attrs.open)) return "";
+  return [n.text, ...n.children.map(openText)].filter(Boolean).join("\n");
+}
+/** Problems with pointers to files in the open of a canvas that asks the human or is done; empty otherwise. */
+export function pointerProblems(root: Node): string[] {
+  if (!needsRecap(root)) return [];
+  const text = openText(root).replace(URL_RE, " ");
+  const out: string[] = [];
+  if (REPORT_FILE.test(text)) out.push("the canvas names report.md: the canvas is the report, so write the findings, evidence, recommendation and what you did not verify on the canvas itself (long evidence in closed Collapse blocks)");
+  else if (PATH.test(text)) out.push("the canvas names a local file path in the open: the captain will not open files, so describe it in words, or put the evidence in a closed Collapse");
+  return out;
+}
+
+/** The strict-crew gate: the needs-you structure (when asking), the recap and the no-pointer check (when asking or done). Null when fine. */
 export function checkStrict(root: Node): Rejection | null {
   const rej = checkNeedsYou(root);
-  const rp = recapProblems(root);
+  const rp = [...recapProblems(root), ...pointerProblems(root)];
   if (!rp.length) return rej;
   if (rej) return { ...rej, problems: [...rej.problems, ...rp] };
   return { code: CODE, missing: [], outOfOrder: [], extra: [], tooLong: [], code_in_open: [], problems: rp, template: TEMPLATE };

@@ -430,3 +430,21 @@ test("brief snippet: a free kind drops the strict ask-order rules and keeps the 
     assert.match(t, /id="recap"/);
   }
 });
+
+const DONECV = (open: string, fold = "") => `<Canvas title="T" status="done"><Bluf>Shipped.</Bluf><Markdown id="recap">**You asked:** Fix it.\n\n**I did:** Fixed it.</Markdown>${open}${fold}</Canvas>`;
+
+test("pointers: a done or asking canvas that names report.md or a file path in the open is refused", () => {
+  assert.equal(checkStrict(root(DONECV(`<Markdown id="n">All findings are here. See https://github.com/o/r/pull/3 for the PR.</Markdown>`))), null);
+  const rep = checkStrict(root(DONECV(`<Markdown id="n">Full report: report.md</Markdown>`)));
+  assert.equal(rep?.code, "needs_you_structure");
+  assert.match(rep!.problems.join("\n"), /report\.md/);
+  const path = checkStrict(root(DONECV(`<Markdown id="n">The change is in src/server/hub.ts.</Markdown>`)));
+  assert.match(path!.problems.join("\n"), /local file path/);
+  // code references inside a closed fold are fine, an open fold is not
+  assert.equal(checkStrict(root(DONECV(`<Markdown id="n">Done.</Markdown>`, `<Collapse title="Code"><Markdown id="c">src/server/hub.ts and report.md</Markdown></Collapse>`))), null);
+  assert.ok(checkStrict(root(DONECV(`<Collapse title="Code" open><Markdown id="c">src/server/hub.ts</Markdown></Collapse>`))));
+  // a working canvas is not checked
+  assert.equal(checkStrict(root(`<Canvas title="T" status="working"><Bluf>Reading src/app.ts and report.md</Bluf></Canvas>`)), null);
+  // an asking canvas naming report.md is refused with the structure
+  assert.match(checkStrict(root(GOOD({ issue: "see report.md for details" })))!.problems.join("\n"), /report\.md/);
+});
