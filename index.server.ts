@@ -9,12 +9,11 @@ import { agentDeepLink } from "./shared/links.ts";
 import { startHttp } from "./server/http.ts";
 import { bindHosts, relayKey } from "./server/bind.ts";
 import { randomBytes } from "node:crypto";
-import { resolveUrls } from "./server/urls.ts";
+import { configDirs, resolveUrls } from "./server/urls.ts";
 import { recipe } from "./server/recipe.ts";
 
 const PORT = Number(process.env.AGENT_CANVAS_PORT ?? 6790);
 const BIND = bindHosts(process.env.AGENT_CANVAS_BIND);
-const { publicUrl: PUBLIC, appUrl: APP } = resolveUrls(process.env, import.meta.dirname, PORT);
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const KEY = "AGENT_CANVAS_KEY";
 
@@ -35,6 +34,8 @@ function serverId(home: string): string | null {
 export default function contribute(server: PluginServerContext) {
   const log = (m: string) => console.log(`[agent-canvas] ${m}`);
   const home = detectHome();
+  const { publicUrl: PUBLIC, appUrl: APP } = resolveUrls(process.env, configDirs(home, import.meta.dirname), PORT);
+  log(`links point at ${PUBLIC} (app ${APP})`);
   // Host-wide defaults (Settings > Plugins > Agent canvas). Kept in memory; every change re-derives the views.
   let policy: CanvasPolicy = DEFAULT_POLICY;
   const hub = new Hub({
