@@ -43,7 +43,8 @@ test("hosts: the host client is cached; a failed call drops it and the next call
   await h.learnLabels("M1");
   assert.equal(d.st.clientCalls.filter((s) => s === MAC).length, n, "cached");
   d.remote[MAC].st.refetchFails = true;
-  await h.refresh("M1");
+  d.remote[MAC].agents.get("M1")!.status = "running"; // something new to read
+  await h.sweepHosts();
   d.remote[MAC].st.refetchFails = false;
   await h.learnLabels("M1");
   assert.equal(d.st.clientCalls.filter((s) => s === MAC).length, n + 1, "a fresh client after the failure");
@@ -125,10 +126,14 @@ test("gone: a crew that is only missing from the listing, or that cannot be aske
 
 test("gone: a refresh that was in flight when the crew was archived does not bring it back", async () => {
   const d = standard();
+  d.remote[MAC].agents.get("M1")!.status = "running";
   const h = await up(d);
   let release!: () => void;
   d.remote[MAC].st.holdRefetch = new Promise((r) => (release = r));
+  const reads = d.remote[MAC].reads.length;
   const p = h.refresh("M1");
+  await wait(5);
+  assert.equal(d.remote[MAC].reads.length, reads + 1, "the read is in flight");
   h.forget("M1");
   release();
   await p;

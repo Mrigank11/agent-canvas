@@ -2,7 +2,8 @@
 // - agents.list pages (limit/cursor), leaves archived agents out, and shows background ones only with filter.includeBackground;
 // - ref().refresh() of an unknown agent is null, not an error, and ref().current() of a fresh ref is null;
 // - a message sent to an archived agent UNARCHIVES it;
-// - a message id already delivered is accepted again without delivering (the daemon's message receipts).
+// - a message id already delivered is accepted again without delivering (the daemon's message receipts);
+// - reading the timeline of an agent that is not loaded (listed closed) LOADS it.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,11 @@ export function agentsApi(list: A[]) {
   const st = {
     agents, sent: [] as Sent[], items: new Map<string, any[]>(), listCalls: [] as any[], unarchived: [] as string[],
     down: false, listFails: false, refetchFails: false, refreshFails: false, noBackground: false,
+    /** Every timeline read, and those that loaded an unloaded (closed) agent. */
+    reads: [] as string[], loadedByRead: [] as string[],
+    /** When set, a lookup of one agent, or a listing, waits for it (a host that is asleep but still listed online). */
+    holdRefresh: null as null | Promise<void>,
+    holdList: null as null | Promise<void>,
     /** The message is delivered but the reply is lost. */
     loseReply: false,
     /** The daemon cannot tell whether an earlier attempt was delivered. */
@@ -32,6 +38,7 @@ export function agentsApi(list: A[]) {
     agents: {
       list: async (options: any = {}) => {
         st.listCalls.push(options);
+        if (st.holdList) await st.holdList;
         guard();
         if (st.listFails) throw new Error("list failed");
         const bg = !!options.filter?.includeBackground;
@@ -45,7 +52,7 @@ export function agentsApi(list: A[]) {
       },
       ref: (id: string) => ({
         current: () => null,
-        refresh: async () => { guard(); if (st.refreshFails) throw new Error("refresh failed"); const a = agents.get(id); return a ? { agent: { ...a } } : null; },
+        refresh: async () => { if (st.holdRefresh) await st.holdRefresh; guard(); if (st.refreshFails) throw new Error("refresh failed"); const a = agents.get(id); return a ? { agent: { ...a } } : null; },
         send: async (text: string, options?: { messageId?: string }) => {
           if (st.holdSend) await st.holdSend;
           guard();
@@ -62,11 +69,13 @@ export function agentsApi(list: A[]) {
         timeline: {
           append: async () => ({}),
           refetch: async () => {
+            st.reads.push(id);
             if (st.holdRefetch) await st.holdRefetch;
             guard();
             if (st.refetchFails) throw new Error("refetch failed");
             const a = agents.get(id);
             if (!a) throw new Error("Agent not found");
+            if (a.status === "closed") { st.loadedByRead.push(id); a.status = "idle"; }
             return { agent: { ...a }, window: { maxSeq: 1 }, entries: (st.items.get(id) ?? []).map((item, i) => ({ item, seqStart: i })) };
           },
         },
@@ -76,7 +85,10 @@ export function agentsApi(list: A[]) {
   return { api, ...st, st };
 }
 
-export const agent = (id: string, labels: Record<string, string> = { canvas: "on" }, status = "idle", extra: Partial<A> = {}): A => ({ id, title: `T-${id}`, status, cwd: "/w", workspaceId: "ws", labels, ...extra });
+/** An agent as a daemon lists it, with no sign of who started it. */
+export const stranger = (id: string, labels: Record<string, string> = { canvas: "on" }, status = "idle", extra: Partial<A> = {}): A => ({ id, title: `T-${id}`, status, cwd: "/w", workspaceId: "ws", updatedAt: new Date().toISOString(), labels, ...extra });
+/** An agent this daemon (srv_local) started, wherever it runs: on another host that is what makes it ours. */
+export const agent = (id: string, labels: Record<string, string> = { canvas: "on" }, status = "idle", extra: Partial<A> = {}): A => stranger(id, { "paseo.parent-server-id": "srv_local", ...labels }, status, extra);
 export type HostRow = { registrationId: string; serverId: string | null; label: string | null; enabled: boolean; status: string; targetDescription: string; lastOnlineAt: string | null; error: null; source: { id: string; key: string }; metadata: Record<string, string>; nextRetryAt: null };
 export const LAST_ONLINE = "2026-11-27T10:00:00.000Z";
 export const hostRow = (serverId: string, label: string, ip: string, status = "online", enabled = true): HostRow =>

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { startHttp, type Listener } from "../server/http.ts";
 import { agentKey } from "../server/bind.ts";
-import { CANVAS, MAC, MAC_IP, agent, dir, setOnline, standard, stopAll, up, type Daemon } from "./fixtures/hosts.ts";
+import { CANVAS, MAC, MAC_IP, agent, dir, setOnline, standard, stopAll, stranger, up, type Daemon } from "./fixtures/hosts.ts";
 
 const RELAY_KEY = "k".repeat(64);
 const key = (id: string) => agentKey(RELAY_KEY, id);
@@ -194,4 +194,14 @@ test("local: this machine writes and reads as before, with no key, by agent id o
   assert.equal((await s.call("POST", "/api/canvas/M1", { body: BLUF })).status, 200, "the first mate's machine may write any canvas");
   assert.equal((await s.call("POST", "/api/canvas/nobody", { body: BLUF })).status, 404);
   assert.equal((await s.call("GET", "/api/canvas/nobody")).text, "No canvas yet.");
+});
+
+test("remote write: an agent on the host that is not ours is refused, read and write alike", async () => {
+  const s = await serve((d) => { d.remote[MAC].agents.set("THEIRS", stranger("THEIRS")); });
+  for (const [method, path, body] of [["POST", "/api/canvas/THEIRS", BLUF], ["POST", "/api/canvas/THEIRS/patch", PATCH], ["GET", "/api/canvas/THEIRS", undefined]] as const) {
+    const r = await s.call(method, path, { key: key("THEIRS"), body });
+    assert.equal(r.status, 403, `${method} ${path}`);
+  }
+  assert.equal(s.h.view("THEIRS"), null);
+  assert.equal(s.h.source("THEIRS"), null);
 });

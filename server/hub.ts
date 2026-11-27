@@ -31,8 +31,17 @@ export type HostRef = { serverId: string; label: string };
 type Out = { id: string; to: string; text: string; at: number; /** the plugin's own message (recipe, reminder): never sent into a permission prompt */ auto?: boolean; /** it could not go at once */ waited?: boolean; done?: boolean };
 /** What stands for a crew's key wherever a text is kept or shown. */
 const KEY_MARK = "‹canvas-key›";
-/** A crew on another host fires no hooks: one created this recently that has already had a turn counts as just started. */
+/** A crew on another host fires no hooks: one created this recently that has already had a turn counts as just started. One
+ * never read whose record changed this recently is worth loading to read. */
 const RECENT_CREW_MS = 10 * 60_000;
+/** The longest a call to another host may take. A sleeping host still listed online would hold it for the SDK's 60 s, and the
+ * deck gives up on an answer after 10. */
+export const HOST_TIMEOUT_MS = 6_000;
+class HostTimeout extends Error {}
+/** A send given up on: the host may still take it. */
+class MaybeSent extends Error {}
+/** The label Paseo puts on an agent started from another daemon: which one. */
+const PARENT_SERVER_LABEL = "paseo.parent-server-id";
 /** The host directory is read again for a keyed write when it is older than this, or, for an unknown address, than the second. */
 const DIR_STALE_MS = 30_000, DIR_RETRY_MS = 5_000;
 const waitsForPermission = (a: { pendingPermissions?: unknown; attentionReason?: unknown }) => (Array.isArray(a.pendingPermissions) ? a.pendingPermissions.length > 0 : a.attentionReason === "permission");
@@ -53,6 +62,8 @@ export type HubOptions = { log: (m: string) => void; stateFile: string | null; p
   remote?: { base: string | null; key: (agentId: string) => string } | null;
   /** How often the registered hosts are re-read (their crews have no hooks here). 0 turns the timer off. Default 20 s. */
   hostSweepMs?: number;
+  /** The longest one call to another host may take (default HOST_TIMEOUT_MS). */
+  hostTimeoutMs?: number;
   /** Resolves a host name in a host's target to addresses (default: DNS). */
   lookup?: (host: string) => Promise<string[]> };
 
@@ -145,6 +156,13 @@ export function rawCall(c: Extract<Item, { type: "tool_call" }>): Omit<ActivityC
   }
 }
 
+/** What an auto canvas draws of a timeline, small enough to keep: a crew on another host is not read again until it changes. */
+function keptItems(items: readonly AutoItem[]): AutoItem[] {
+  const last = (kind: AutoItem["kind"]) => [...items].reverse().find((i) => i.kind === kind);
+  const keep = new Set([items.find((i) => i.kind === "user"), last("assistant"), last("todo"), last("error")]);
+  return items.filter((i) => i.kind === "tool" || keep.has(i)).map((i) => ("text" in i ? { ...i, text: i.text.slice(0, 600) } : i));
+}
+
 export function toAutoItems(items: readonly Item[]): AutoItem[] {
   const out: AutoItem[] = [];
   for (const it of items) {
@@ -217,6 +235,17 @@ export class Hub {
   // ---------- other Paseo hosts (crews reached over the daemon's host links) ----------
   /** Which host owns an agent that is not on this daemon. Absent: a local agent. */
   private owners = new Map<string, HostRef>();
+  /**
+   * The agents on other hosts shown to be this daemon's (it started them, or their canvas.relay is an agent here). Once shown it
+   * stays so. An owner that is not in here (read from an older state file) is neither shown nor sent to until its host's record
+   * settles it.
+   */
+  private ours = new Set<string>();
+  /** This daemon's own server id, from the host directory. */
+  private selfId: string | null = null;
+  /** What a crew's host last said of it, and what that was when its timeline was last read: a read loads an unloaded agent. */
+  private listed = new Map<string, { status: string; updated: number }>();
+  private lastRead = new Map<string, { status: string; updated: number }>();
   /** The host directory as last read, and whether that read worked. */
   private hosts = new Map<string, HostState>();
   private dirState: "unread" | "ok" | "failed" = "unread";
@@ -294,8 +323,8 @@ export class Hub {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
       // what was last known of a crew on another host: its host may be away when the plugin next starts
-      const remote = [...this.owners.keys()].flatMap((id) => { const l = this.live.get(id); return l ? [[id, { title: l.title, workspaceId: l.workspaceId, runState: l.runState, lastActivityAt: l.lastActivityAt }]] : []; });
-      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn], freeKind: [...this.freeKind], ...(this.owners.size ? { owners: [...this.owners], remote } : {}), ...(this.seenUp.size || this.offlineSince.size ? { hostSeen: { up: [...this.seenUp], offline: [...this.offlineSince] } } : {}), ...(this.outbox.length ? { outbox: this.outbox } : {}) }));
+      const remote = [...this.owners.keys()].flatMap((id) => { const l = this.live.get(id); return l ? [[id, { title: l.title, workspaceId: l.workspaceId, runState: l.runState, lastActivityAt: l.lastActivityAt, recent: l.recent, bg: [...l.bg], ...(this.authored.has(id) ? {} : { items: keptItems(l.items) }) }]] : []; });
+      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn], freeKind: [...this.freeKind], ...(this.owners.size ? { owners: [...this.owners], ours: [...this.ours], remote, lastRead: [...this.lastRead] } : {}), ...(this.seenUp.size || this.offlineSince.size ? { hostSeen: { up: [...this.seenUp], offline: [...this.offlineSince] } } : {}), ...(this.outbox.length ? { outbox: this.outbox } : {}) }));
       renameSync(tmp, this.o.stateFile);
     } catch (e) { this.log(`persist failed: ${(e as Error).message}`); }
   }
@@ -315,9 +344,11 @@ export class Hub {
       this.nudgeOn = new Set(s.nudgeOn ?? []);
       this.freeKind = new Set(s.freeKind ?? []);
       this.owners = new Map(s.owners ?? []);
+      this.ours = new Set(s.ours ?? []);
+      this.lastRead = new Map(s.lastRead ?? []);
       this.seenUp = new Set(s.hostSeen?.up ?? []);
       this.offlineSince = new Map(s.hostSeen?.offline ?? []);
-      for (const [id, known] of (s.remote ?? []) as [string, Partial<Live>][]) if (this.owners.has(id)) Object.assign(this.liveFor(id), known);
+      for (const [id, { bg, ...known }] of (s.remote ?? []) as [string, Partial<Omit<Live, "bg">> & { bg?: [string, BgJob][] }][]) if (this.owners.has(id)) Object.assign(this.liveFor(id), known, { bg: new Map(bg ?? []) });
       this.outbox = ((s.outbox ?? []) as Out[]).filter((m) => this.owners.has(m.to)).map((m) => ({ ...m, id: m.id ?? randomUUID(), waited: true }));
     } catch {}
   }
@@ -354,8 +385,9 @@ export class Hub {
   /** Is this a real, live agent? Known ones are trusted; others are asked of Paseo (and then become known). */
   async exists(agentId: string): Promise<boolean> {
     if (this.archived.has(agentId)) return false;
-    if (this.live.has(agentId) || this.authored.has(agentId)) return true;
     const own = this.owners.get(agentId);
+    if (own && this.hidden(agentId)) return this.existsOn(own.serverId, agentId);
+    if (this.live.has(agentId) || this.authored.has(agentId)) return true;
     if (own) return this.existsOn(own.serverId, agentId);
     if (!this.api) return false;
     try {
@@ -411,7 +443,7 @@ export class Hub {
 
   /** An agent that should have the canvas but was not given the MCP tools gets the plain-HTTP recipe, once. */
   async ensureTools(agentId: string, now = true) {
-    if (!this.api || !this.o.recipe || this.recipeSent.has(agentId)) return;
+    if (!this.api || !this.o.recipe || this.recipeSent.has(agentId) || this.hidden(agentId)) return;
     if (this.override(agentId) !== "on" || this.tokenFor(agentId) || this.authored.has(agentId)) return;
     // Sent straight away for a runtime choice; for a label, after the first turn has started so the initial prompt goes first.
     if (!now && !this.started.has(agentId)) { this.recipeWanted.add(agentId); return; }
@@ -429,10 +461,11 @@ export class Hub {
 
   /** Read the agent's labels from Paseo (the only place a label override is visible: not in the create hook). */
   async learnLabels(agentId: string) {
-    if (!this.api) return;
+    if (!this.api || this.hidden(agentId)) return;
     try {
-      const h = (this.owners.has(agentId) ? await this.apiFor(agentId) : this.api).agents.ref(agentId);
-      const a = h.current() ?? (await h.refresh())?.agent ?? null;
+      const own = this.owners.get(agentId);
+      const here = this.api.agents.ref(agentId);
+      const a = own ? await this.fetchCrew(own.serverId, agentId) : here.current() ?? (await here.refresh())?.agent ?? null;
       const o = parseOverride(a?.labels?.[LABEL_KEY]);
       if (o !== (this.ovLabel.get(agentId) ?? null)) this.setOverride(agentId, o, "label");
       this.learnRelay(agentId, a?.labels);
@@ -582,7 +615,7 @@ export class Hub {
 
   /** The open Ask `askId` with its option for `value`, or the reason there is none. */
   private openAsk(agentId: string, askId: string, value: string | null): { cur: Authored; ask: Node; option?: Node } | { error: string } {
-    const cur = this.authored.get(agentId);
+    const cur = this.hidden(agentId) ? undefined : this.authored.get(agentId);
     const ask = cur && findNode(cur.source, askId);
     if (!cur || !ask || ask.tag !== "Ask") return { error: "no such question on this canvas" };
     if (ask.attrs.answer) return { error: "already answered" };
@@ -684,7 +717,8 @@ export class Hub {
       return { queued: false };
     }
     this.enqueue(m);
-    await this.drain(agentId);
+    // the caller waits one limit at most, also behind an earlier message that hangs
+    await this.within("delivering", this.drain(agentId)).catch(() => {});
     if (this.outbox.includes(m)) return { queued: true };
     if (!m.done) throw gone();
     return { queued: false };
@@ -723,6 +757,14 @@ export class Hub {
       }
     });
   }
+  /** A call to another host, given up after the limit. The call is not cancelled: what it asked for may still happen. */
+  private within<T>(what: string, call: Promise<T>): Promise<T> {
+    const ms = this.o.hostTimeoutMs ?? HOST_TIMEOUT_MS;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new HostTimeout(`no answer from the host within ${ms / 1000} s (${what})`)), ms);
+      call.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  }
   /**
    * One delivery to a crew on another host. The host is asked about the crew first, never sent to blind: Paseo unarchives an
    * archived agent that is sent a message. A message that is the plugin's own, or that had to wait, is held while the crew has
@@ -737,9 +779,11 @@ export class Hub {
       this.forget(m.to);
       return "gone";
     }
+    // nothing goes to an agent not shown to be ours
+    if (!(await this.claim(row, own))) return this.owners.has(m.to) ? "held" : "gone";
     if ((m.auto || m.waited) && waitsForPermission(row)) return "held";
     try {
-      await (await this.hostClient(own.serverId)).agents.ref(m.to).send(this.unveil(m.to, m.text), { activeTurnBehavior: "steer", messageId: m.id });
+      await this.within("sending", this.hostClient(own.serverId).then((c) => c.agents.ref(m.to).send(this.unveil(m.to, m.text), { activeTurnBehavior: "steer", messageId: m.id })));
     } catch (e) {
       const why = (e as Error).message;
       // the host took an earlier attempt and cannot say what became of it: once is better than twice
@@ -747,7 +791,7 @@ export class Hub {
       // the same id with other text (the keys were rotated in between): it is a new message now
       if (why.includes("agent_request_key_conflict")) { m.id = randomUUID(); this.persist(); }
       this.dropClient(own.serverId);
-      throw e;
+      throw e instanceof HostTimeout ? new MaybeSent(why) : e;
     }
     return "sent";
   }
@@ -778,7 +822,7 @@ export class Hub {
     try {
       const r = await this.api!.agents.list({ page: { limit: 100 } });
       const alive = new Set<string>();
-      for (const { agent } of r.entries) if (!agent.archivedAt) { alive.add(agent.id); this.owners.delete(agent.id); const l0 = this.liveFor(agent.id); l0.title = agent.title; l0.workspaceId = agent.workspaceId ?? null; if (agent.cwd) this.cwds.set(agent.id, agent.cwd); const lo = parseOverride(agent.labels?.[LABEL_KEY]); if (lo) this.ovLabel.set(agent.id, lo); this.learnRelay(agent.id, agent.labels); if (this.resolved(agent.id).show) await this.refresh(agent.id); }
+      for (const { agent } of r.entries) if (!agent.archivedAt) { alive.add(agent.id); this.owners.delete(agent.id); this.ours.delete(agent.id); const l0 = this.liveFor(agent.id); l0.title = agent.title; l0.workspaceId = agent.workspaceId ?? null; if (agent.cwd) this.cwds.set(agent.id, agent.cwd); const lo = parseOverride(agent.labels?.[LABEL_KEY]); if (lo) this.ovLabel.set(agent.id, lo); this.learnRelay(agent.id, agent.labels); if (this.resolved(agent.id).show) await this.refresh(agent.id); }
       // a canvas restored from disk for an agent that is archived or gone does not belong on the board (crews on other hosts
       // are judged by their own host, in the sweep)
       for (const id of this.restored) if (!alive.has(id) && !this.owners.has(id)) this.authored.delete(id);
@@ -837,12 +881,12 @@ export class Hub {
   }
   /** Every agent a host lists, all pages, those in background workspaces included where the host can show them. */
   private async listHost(serverId: string): Promise<{ agent: AgentRow }[]> {
-    const api = await this.hostClient(serverId);
+    const api = await this.within("connecting", this.hostClient(serverId));
     const pages = async (filter?: { includeBackground: boolean }) => {
       const all: { agent: AgentRow }[] = [];
       let cursor: string | undefined;
       for (let n = 0; n < 50; n++) {
-        const r = await api.agents.list({ ...(filter ? { filter } : {}), page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+        const r = await this.within("listing", api.agents.list({ ...(filter ? { filter } : {}), page: { limit: 200, ...(cursor ? { cursor } : {}) } }));
         all.push(...r.entries);
         cursor = r.pageInfo?.hasMore ? r.pageInfo.nextCursor ?? undefined : undefined;
         if (!cursor) break;
@@ -855,7 +899,7 @@ export class Hub {
   /** The host's record of one agent (null: it has none). A failed call drops the host's client and throws. */
   private async fetchCrew(serverId: string, agentId: string): Promise<AgentRow | null> {
     try {
-      return ((await (await this.hostClient(serverId)).agents.ref(agentId).refresh())?.agent ?? null) as AgentRow | null;
+      return ((await this.within("looking an agent up", this.hostClient(serverId).then((c) => c.agents.ref(agentId).refresh())))?.agent ?? null) as AgentRow | null;
     } catch (e) { this.dropClient(serverId); throw e; }
   }
   /** A crew its host did not list: archived or unknown there means it leaves the board; no answer means nothing changes. */
@@ -863,16 +907,72 @@ export class Hub {
     let row: AgentRow | null;
     try { row = await this.fetchCrew(h.serverId, agentId); } catch { return; }
     if (this.owners.get(agentId)?.serverId !== h.serverId) return;
-    if (!row || row.archivedAt) this.forget(agentId);
-    else await this.adopt(row, h);
+    if (row && !row.archivedAt) return this.adopt(row, h);
+    // gone: one of ours keeps its final card; one never shown to be ours leaves without a trace (unless that cannot be told yet)
+    if (this.ours.has(agentId) || (row && (await this.claim(row, h)))) this.forget(agentId);
+    else if (!row) this.disown(agentId);
+  }
+  /** Is this exactly a live agent of this daemon? null: it could not be asked. */
+  private async isHere(agentId: string): Promise<boolean | null> {
+    if (!this.api) return null;
+    if (this.owners.has(agentId) || this.archived.has(agentId)) return false;
+    try {
+      // the daemon also resolves prefixes and titles: only the exact id counts
+      const a = (await this.api.agents.ref(agentId).refresh())?.agent;
+      return !!a && a.id === agentId && !a.archivedAt;
+    } catch { return null; }
+  }
+  /**
+   * Whose is an agent on another host? Ours when this daemon started it, or its canvas.relay is an agent here; anything else
+   * belongs to someone else (an orchestrator on that machine, say). "unknown": it could not be told, so nothing is decided.
+   */
+  private async ownershipOf(agent: Pick<AgentRow, "labels">): Promise<"ours" | "foreign" | "unknown"> {
+    const parent = agent.labels?.[PARENT_SERVER_LABEL];
+    if (parent && parent === this.selfId) return "ours";
+    const mate = agent.labels?.[RELAY_LABEL]?.trim();
+    const here = mate ? await this.isHere(mate) : false;
+    if (here) return "ours";
+    return here === null || (!!parent && !this.selfId) ? "unknown" : "foreign";
+  }
+  /**
+   * May this host's agent be treated as ours? Settled once, then kept (its relay agent may be archived later). One held from
+   * an older state file that proves to be someone else's is dropped.
+   */
+  private async claim(agent: Pick<AgentRow, "id" | "labels">, h: HostRef): Promise<boolean> {
+    const id = agent.id;
+    const local = () => !this.owners.has(id) && (this.live.has(id) || this.authored.has(id));
+    if (local()) return false; // one of this daemon's own
+    if (!(this.ours.has(id) && this.owners.get(id)?.serverId === h.serverId)) {
+      const whose = await this.ownershipOf(agent);
+      if (this.stopped || this.archived.has(id) || local()) return false;
+      if (whose !== "ours") {
+        if (whose === "foreign" && !this.ours.has(id) && this.owners.get(id)?.serverId === h.serverId) this.disown(id);
+        return false;
+      }
+    }
+    const was = this.owners.get(id);
+    if (!this.ours.has(id) || was?.serverId !== h.serverId || was.label !== h.label) {
+      this.ours.add(id);
+      this.owners.set(id, { serverId: h.serverId, label: h.label });
+      this.persist();
+      this.noteOffline();
+      this.changed(id);
+    }
+    return true;
+  }
+  /** Held, but not shown to be ours: neither shown nor sent to. */
+  private hidden(agentId: string): boolean { return this.owners.has(agentId) && !this.ours.has(agentId); }
+  /** Someone else's agent: everything held of it goes, with nothing sent and no final card. It can be claimed later. */
+  private disown(agentId: string) {
+    for (const m of [this.authored, this.live, this.owners, this.lastRead, this.listed, this.relay, this.ovLabel, this.ovRuntime, this.ovEnv, this.nudged, this.perms, this.offlineShown, this.revs, this.rejected]) m.delete(agentId);
+    for (const set of [this.recipeSent, this.strict, this.nudgeOn, this.freeKind, this.labelsRead, this.confirmed, this.started, this.recipeWanted, this.restored]) set.delete(agentId);
+    this.outbox = this.outbox.filter((m) => m.to !== agentId);
+    this.persist();
   }
   /** A crew seen on another host: remember its owner, read its labels, refresh it when it is new or has moved. */
   private async adopt(agent: AgentRow, h: HostState) {
     const id = agent.id;
-    if (this.archived.has(id)) return;
-    if (!this.owners.has(id) && (this.live.has(id) || this.authored.has(id))) return; // one of this daemon's own
-    const was = this.owners.get(id);
-    if (was?.serverId !== h.serverId || was.label !== h.label) { this.owners.set(id, { serverId: h.serverId, label: h.label }); this.persist(); this.noteOffline(); }
+    if (this.archived.has(id) || !(await this.claim(agent, h))) return;
     this.confirmed.add(id);
     const l = this.liveFor(id);
     const updated = Date.parse(agent.updatedAt ?? "") || 0;
@@ -898,11 +998,25 @@ export class Hub {
     const l = this.liveFor(agentId);
     const was = l.runState, title = l.title;
     l.title = a.title ?? l.title;
-    if (a.status && isRunState(a.status)) l.runState = a.status;
+    if (a.status && isRunState(a.status)) { l.runState = a.status; this.listed.set(agentId, { status: a.status, updated: Date.parse(a.updatedAt ?? "") || 0 }); }
+    // a closed crew is not read again, so what was running when it was last read is settled here
+    if (l.runState === "closed") { l.activity = null; l.currentTool = null; for (const j of l.bg.values()) if (j.state === "running") { j.state = "lost"; j.endedAt = this.now(); } }
     if (waitsForPermission(a)) this.perms.set(agentId, new Set(["host"])); else this.perms.delete(agentId);
     if (!this.started.has(agentId) && (l.runState === "running" || (history && this.now() - (Date.parse(a.createdAt ?? "") || 0) < RECENT_CREW_MS))) this.turnStarted(agentId);
     if (was === "running" && l.runState !== "running") this.turnEnded(agentId);
     if (was !== l.runState || title !== l.title) { this.changed(agentId); this.persist(); }
+  }
+  /**
+   * Is there something new in a remote crew's timeline? Reading it loads an agent that is not loaded, so: never a closed one;
+   * a running one; otherwise only one that changed since it was last read, or, never read, changed just now.
+   */
+  private mayRead(agentId: string): boolean {
+    const is = this.listed.get(agentId);
+    if (!is || is.status === "closed") return false;
+    if (is.status === "running" || is.status === "initializing") return true;
+    const was = this.lastRead.get(agentId);
+    const recent = this.now() - is.updated < RECENT_CREW_MS;
+    return was ? is.updated > was.updated || (recent && is.status !== was.status) : recent;
   }
   /** hosts.list(): every registered host but this daemon, with the addresses its target resolves to. */
   private async loadDirectory(): Promise<boolean> {
@@ -910,6 +1024,7 @@ export class Hub {
     this.dirAt = t;
     try {
       const d = await this.api!.hosts.list();
+      this.selfId = d.self?.serverId || this.selfId;
       const next = new Map<string, HostState>();
       let seenChanged = false;
       for (const h of d.hosts) {
@@ -981,7 +1096,7 @@ export class Hub {
       // the host also resolves prefixes and titles: only the exact id counts
       if (!row || row.id !== agentId || row.archivedAt) return false;
       await this.adopt(row, this.hosts.get(serverId) ?? { serverId, label: serverId, enabled: true, status: "online", ips: [], lastOnlineAt: null });
-      return this.owners.get(agentId)?.serverId === serverId;
+      return this.ours.has(agentId) && this.owners.get(agentId)?.serverId === serverId;
     } catch { return false; }
   }
   /** The tailnet endpoint and key a crew on another host writes with; null when no tailnet URL is configured. */
@@ -1054,7 +1169,7 @@ export class Hub {
    */
   private onHost<T>(agentId: string, fn: (api: PaseoApi) => Promise<T>): Promise<T> {
     if (!this.owners.has(agentId)) return this.api ? fn(this.api) : Promise.reject(new Error("no SDK handle yet"));
-    return this.apiFor(agentId).then(fn).catch((e) => { this.failedOn(agentId); throw e; });
+    return this.within("reading an agent", this.apiFor(agentId).then(fn)).catch((e) => { this.failedOn(agentId); throw e; });
   }
   private failedOn(agentId: string) { const own = this.owners.get(agentId); if (own) this.dropClient(own.serverId); }
   noteAgent(agentId: string, title?: string | null, workspaceId?: string | null, cwd?: string | null) {
@@ -1072,6 +1187,9 @@ export class Hub {
     this.live.delete(agentId);
     this.confirmed.delete(agentId);
     this.offlineShown.delete(agentId);
+    this.listed.delete(agentId);
+    this.lastRead.delete(agentId);
+    this.ours.delete(agentId);
     const queued = this.outbox.length;
     this.outbox = this.outbox.filter((m) => m.to !== agentId);
     const hadCanvas = this.authored.delete(agentId), wasRemote = this.owners.delete(agentId);
@@ -1087,8 +1205,18 @@ export class Hub {
     if (this.hostDown(agentId)) return;
     const f = this.fails.get(agentId);
     if (f && this.now() < f.retryAt) return;
+    const own = this.owners.get(agentId);
+    if (own && !this.mayRead(agentId)) return;
     this.busy.add(agentId);
     try {
+      if (own) {
+        // the listing may be a sweep old, and a crew closed since then must not be loaded again
+        const row = await this.fetchCrew(own.serverId, agentId);
+        if (this.archived.has(agentId)) return;
+        if (!row || row.archivedAt) { this.forget(agentId); return; }
+        this.observeCrew(agentId, this.veilDeep(agentId, row), false);
+        if (!this.mayRead(agentId)) return;
+      }
       const got = await this.onHost(agentId, (api) => api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200, projection: "projected" }));
       if (this.archived.has(agentId)) return; // archived while the call was out: it must not come back
       const remote = this.owners.has(agentId);
@@ -1108,6 +1236,12 @@ export class Hub {
       l.items = toAutoItems(items);
       const running = [...l.items].reverse().find((i) => i.kind === "tool" && i.status === "running");
       l.currentTool = running?.kind === "tool" ? running.label : null;
+      const read = remote ? this.listed.get(agentId) : undefined;
+      if (read) {
+        this.lastRead.set(agentId, { ...read });
+        // kept for after a restart; a running crew is read again anyway
+        if (read.status !== "running" && read.status !== "initializing") this.persist();
+      }
       this.fails.delete(agentId);
       this.changed(agentId);
       this.maybeNudge(agentId);
@@ -1149,7 +1283,8 @@ export class Hub {
     this.changed(agentId);
     // never queued: a failed reminder gives its slot back, so the next refresh (once the host is back) sends a fresh one
     void this.send(agentId, text, { queue: false, auto: true }).catch((e) => {
-      this.nudged.set(agentId, { count: st.count, lastAt: st.lastAt });
+      // one that may still arrive keeps its slot
+      if (!(e instanceof MaybeSent)) this.nudged.set(agentId, { count: st.count, lastAt: st.lastAt });
       this.log(`reminder to ${agentId} failed: ${(e as Error).message}`);
     });
   }
@@ -1307,13 +1442,13 @@ export class Hub {
   // ---------- the view ----------
 
   agents(): string[] {
-    return [...new Set([...this.live.keys(), ...this.authored.keys()])];
+    return [...new Set([...this.live.keys(), ...this.authored.keys()])].filter((id) => !this.hidden(id));
   }
 
   view(agentId: string): CanvasView | null {
     const live = this.live.get(agentId);
     const a = this.authored.get(agentId);
-    if (!live && !a) return null;
+    if ((!live && !a) || this.hidden(agentId)) return null;
     const res = this.resolved(agentId);
     if (!res.show || (!a && !res.auto)) return null;
     const l = live ?? this.liveFor(agentId);
