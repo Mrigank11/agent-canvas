@@ -3,6 +3,9 @@
 import { VOCAB_DOC, freeVocabDoc } from "./vocab-doc.ts";
 import { isFreeKind } from "../shared/config.ts";
 
+/** The curl a crew on another host runs: errors shown, a time limit, and its key. Every command it is sent starts with this. */
+export const remoteCurl = (key: string) => `curl -sS -m 20 -H 'x-canvas-key: ${key}'`;
+
 /** `url` is the agent's endpoint, e.g. http://127.0.0.1:6790/api/canvas/<agentId> or .../$PASEO_AGENT_ID. */
 export function recipe(url: string, kind?: string): string {
   const doc = isFreeKind(kind) ? freeVocabDoc() : VOCAB_DOC;
