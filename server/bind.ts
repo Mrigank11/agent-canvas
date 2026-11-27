@@ -10,11 +10,27 @@ type Ifaces = ReturnType<typeof networkInterfaces>;
 /** Tailscale hands out 100.64.0.0/10. */
 export const isTailnetIp = (a: string) => { const p = a.split(".").map(Number); return p.length === 4 && p[0] === 100 && p[1] >= 64 && p[1] <= 127; };
 
+const tailnetIps = (ifaces: Ifaces) => [...new Set(Object.values(ifaces).flatMap((l) => l ?? []).filter((a) => a.family === "IPv4" && !a.internal && isTailnetIp(a.address)).map((a) => a.address))];
+
 export function bindHosts(env: string | undefined, ifaces: Ifaces = networkInterfaces()): string[] {
   const set = env?.split(",").map((x) => x.trim()).filter(Boolean);
   if (set?.length) return set;
-  const tail = Object.values(ifaces).flatMap((l) => l ?? []).filter((a) => a.family === "IPv4" && !a.internal && isTailnetIp(a.address)).map((a) => a.address);
-  return ["127.0.0.1", ...new Set(tail)];
+  return ["127.0.0.1", ...tailnetIps(ifaces)];
+}
+
+/** An address a crew can be told to write to: http(s) host, port and path, and nothing a shell command would mangle. */
+const REMOTE_URL = /^https?:\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:\d{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
+/**
+ * The base URL crews on other hosts write to: the first usable override (env, then the setting), else the tailnet address
+ * this server listens on. Null when there is neither.
+ */
+export function remoteBase(overrides: (string | undefined)[], bind: string[], port: number, ifaces: Ifaces = networkInterfaces()): string | null {
+  for (const o of overrides) {
+    const url = o?.trim();
+    if (url && REMOTE_URL.test(url)) return url.replace(/\/+$/, "");
+  }
+  const ip = bind.find(isTailnetIp) ?? (bind.includes("0.0.0.0") || bind.includes("::") ? tailnetIps(ifaces)[0] : undefined);
+  return ip ? `http://${ip}:${port}` : null;
 }
 
 /** The relay key: minted on first start, then read back. Owner-only (0600). */

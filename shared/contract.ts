@@ -77,7 +77,8 @@ export const getRpc = defineRpc({ name: "canvas.get", input: z.object({ agentId:
 export const answerRpc = defineRpc({
   name: "canvas.answer",
   input: z.object({ agentId: z.string(), askId: z.string(), value: z.string() }),
-  output: z.object({ ok: z.boolean(), error: z.string().optional() }),
+  /** `pending`: sent to the first mate. `queued`: the recipient's machine cannot take it yet; it goes when it can. */
+  output: z.object({ ok: z.boolean(), error: z.string().optional(), pending: z.boolean().optional(), queued: z.boolean().optional() }),
 });
 /** The pill's runtime override: force the canvas on or off for one agent, or go back to the creation override and the global switch. */
 export const overrideRpc = defineRpc({
