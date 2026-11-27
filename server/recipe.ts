@@ -30,5 +30,7 @@ ${doc}`;
 
 /** The recipe with the agent's own id taken from its shell environment: no per-agent value to fill in, so it can sit in a brief. */
 export function briefSnippet(port = 6790, kind?: string): string {
-  return recipe(`http://127.0.0.1:${port}/api/canvas/$PASEO_AGENT_ID`, kind);
+  return `${recipe(`http://127.0.0.1:${port}/api/canvas/$PASEO_AGENT_ID`, kind)}
+
+On another machine than the canvas server (these 127.0.0.1 commands cannot connect)? Then the plugin sends you your own commands in a message: use those. Carry on with your work until it arrives.`;
 }

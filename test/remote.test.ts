@@ -274,3 +274,9 @@ test("image: <Image> and Markdown images are refused for a Mac crew; drawings st
   const loc = h.set("L1", `<Canvas title="t"><Image id="i" src="shot.png" alt="a" /></Canvas>`);
   assert.doesNotMatch(((loc as any).errors ?? []).join("\n"), /another machine/);
 });
+
+test("the brief snippet tells a crew on another machine to use the commands the plugin sends it", async () => {
+  const { briefSnippet, recipe } = await import("../server/recipe.ts");
+  assert.match(briefSnippet(6790), /On another machine than the canvas server.*the plugin sends you your own commands/s);
+  assert.doesNotMatch(recipe("http://127.0.0.1:6790/api/canvas/a"), /another machine/);
+});
