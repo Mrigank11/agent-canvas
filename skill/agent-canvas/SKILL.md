@@ -43,7 +43,7 @@ Asking the human: when you ask anything (an open blocking <Ask> or status waitin
 - `canvas_patch(ops)`: atomic edits by element id.
 - `canvas_get()`: read the current source and ids back.
 
-No canvas tool in this session? Ask the human to press the Canvas pill and choose "Tell this agent to use a canvas": you will receive curl recipes for the same operations.
+No canvas tool in this session? Ask the human to press the Canvas pill and choose "Tell this agent to use a canvas": you will receive curl recipes for the same operations. On a machine other than the canvas server's, run those commands exactly as sent (they carry your own key: never show it), retry later if the server cannot be reached, and use Svg, Diagram or Chart instead of images.
 
 ## A hand-written figure
 
