@@ -396,7 +396,7 @@ export class Hub {
   async learnLabels(agentId: string) {
     if (!this.api) return;
     try {
-      const h = (await this.apiFor(agentId)).agents.ref(agentId);
+      const h = (this.owners.has(agentId) ? await this.apiFor(agentId) : this.api).agents.ref(agentId);
       const a = h.current() ?? (await h.refresh())?.agent ?? null;
       const o = parseOverride(a?.labels?.[LABEL_KEY]);
       if (o !== (this.ovLabel.get(agentId) ?? null)) this.setOverride(agentId, o, "label");
@@ -887,10 +887,13 @@ export class Hub {
     const own = this.owners.get(agentId);
     return own ? this.ready.get(own.serverId) ?? null : this.api;
   }
-  /** Run a call on the agent's host; a failure there drops the host's client. */
-  private async onHost<T>(agentId: string, fn: (api: PaseoApi) => Promise<T> | T): Promise<T> {
-    const api = await this.apiFor(agentId);
-    try { return await fn(api); } catch (e) { this.failedOn(agentId); throw e; }
+  /**
+   * Run a call on the agent's host; a failure there drops the host's client. A local agent's call is made at once, with no
+   * extra await in front of it: callers that overlap a running refresh depend on that ordering.
+   */
+  private onHost<T>(agentId: string, fn: (api: PaseoApi) => Promise<T>): Promise<T> {
+    if (!this.owners.has(agentId)) return this.api ? fn(this.api) : Promise.reject(new Error("no SDK handle yet"));
+    return this.apiFor(agentId).then(fn).catch((e) => { this.failedOn(agentId); throw e; });
   }
   private failedOn(agentId: string) { const own = this.owners.get(agentId); if (own) this.dropClient(own.serverId); }
 
