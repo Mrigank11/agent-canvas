@@ -2,7 +2,7 @@
 // (browsers, phones), not every interface. AGENT_CANVAS_BIND overrides it with a comma-separated list ("0.0.0.0" for all).
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 
 type Ifaces = ReturnType<typeof networkInterfaces>;
@@ -26,3 +26,9 @@ export function relayKey(file: string): string {
   chmodSync(file, 0o600);
   return k;
 }
+
+/**
+ * The write key of one crew on another Paseo host (x-canvas-key): HMAC-SHA256 of its agent id under the relay key, hex.
+ * It only opens that crew's own canvas. Deleting relay.key rotates every one of them.
+ */
+export const agentKey = (relayKey: string, agentId: string) => createHmac("sha256", relayKey).update(agentId).digest("hex");
