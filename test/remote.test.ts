@@ -2,6 +2,7 @@
 // Sending (the outbox, relays, reminders, the recipe) is in remote-send.test.ts, keyed tailnet writes in remote-http.test.ts.
 import { test, after } from "node:test";
 import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { CANVAS, LAST_ONLINE, MAC, agent, daemon, dir, hostRow, setOnline, standard, stopAll, up, mk, wait, type Daemon } from "./fixtures/hosts.ts";
 
@@ -153,7 +154,34 @@ test("offline: a restored canvas of an offline host's crew is kept, and marked w
   const { h } = await restoredWith((d) => setOnline(d, MAC, false));
   assert.ok(h.view("M1"), "kept");
   assert.match(h.source("M1")!, /Picking a database/);
-  assert.deepEqual(h.summary("M1")!.hostOffline, { label: "mac", since: Date.parse(LAST_ONLINE) });
+  // the host was seen online, so "since" is when it was first seen gone: its lastOnlineAt is when it last CONNECTED
+  assert.deepEqual(h.summary("M1")!.hostOffline, { label: "mac", since: 5_000_000 });
+});
+
+test("offline: since is when the host was first seen gone, and survives a restart; a host never seen online uses its lastOnlineAt", async () => {
+  const file = join(dir(), "state.json");
+  const d = standard();
+  let t = 6_000_000;
+  const h = await up(d, { stateFile: file, now: () => t });
+  h.set("M1", CANVAS);
+  t = 7_000_000;
+  setOnline(d, MAC, false);
+  await h.sweepHosts();
+  assert.equal(h.summary("M1")!.hostOffline!.since, 7_000_000);
+  h.stop();
+  const d2 = standard();
+  setOnline(d2, MAC, false);
+  const h2 = await up(d2, { stateFile: file, now: () => 9_000_000 });
+  assert.equal(h2.summary("M1")!.hostOffline!.since, 7_000_000);
+  h2.stop();
+  // no memory of it ever being online
+  const s = JSON.parse(readFileSync(file, "utf8"));
+  delete s.hostSeen;
+  writeFileSync(file, JSON.stringify(s));
+  const d3 = standard();
+  setOnline(d3, MAC, false);
+  const h3 = await up(d3, { stateFile: file, now: () => 9_000_000 });
+  assert.equal(h3.summary("M1")!.hostOffline!.since, Date.parse(LAST_ONLINE));
 });
 
 test("offline: kept when the host directory cannot be read, or the host's own list call fails", async () => {

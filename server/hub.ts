@@ -224,6 +224,8 @@ export class Hub {
   private dirFailedSince: number | null = null;
   /** First time a host was seen not online or not registered, and hosts whose own list call failed. */
   private offlineSince = new Map<string, number>();
+  /** Hosts this server has seen online: when one of them is gone, "since" is when that was first seen. */
+  private seenUp = new Set<string>();
   private listFailed = new Map<string, number>();
   /** The offline mark each crew was last seen with, so a change moves its revision. */
   private offlineShown = new Map<string, string>();
@@ -293,7 +295,7 @@ export class Hub {
       const tmp = `${this.o.stateFile}.tmp`;
       // what was last known of a crew on another host: its host may be away when the plugin next starts
       const remote = [...this.owners.keys()].flatMap((id) => { const l = this.live.get(id); return l ? [[id, { title: l.title, workspaceId: l.workspaceId, runState: l.runState, lastActivityAt: l.lastActivityAt }]] : []; });
-      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn], freeKind: [...this.freeKind], ...(this.owners.size ? { owners: [...this.owners], remote } : {}), ...(this.outbox.length ? { outbox: this.outbox } : {}) }));
+      writeFileSync(tmp, JSON.stringify({ authored: [...this.authored], tokens: [...this.tokens], ovRuntime: [...this.ovRuntime], ovEnv: [...this.ovEnv], ovLabel: [...this.ovLabel], recipeSent: [...this.recipeSent], relay: [...this.relay], strict: [...this.strict], nudgeOn: [...this.nudgeOn], freeKind: [...this.freeKind], ...(this.owners.size ? { owners: [...this.owners], remote } : {}), ...(this.seenUp.size || this.offlineSince.size ? { hostSeen: { up: [...this.seenUp], offline: [...this.offlineSince] } } : {}), ...(this.outbox.length ? { outbox: this.outbox } : {}) }));
       renameSync(tmp, this.o.stateFile);
     } catch (e) { this.log(`persist failed: ${(e as Error).message}`); }
   }
@@ -313,6 +315,8 @@ export class Hub {
       this.nudgeOn = new Set(s.nudgeOn ?? []);
       this.freeKind = new Set(s.freeKind ?? []);
       this.owners = new Map(s.owners ?? []);
+      this.seenUp = new Set(s.hostSeen?.up ?? []);
+      this.offlineSince = new Map(s.hostSeen?.offline ?? []);
       for (const [id, known] of (s.remote ?? []) as [string, Partial<Live>][]) if (this.owners.has(id)) Object.assign(this.liveFor(id), known);
       this.outbox = ((s.outbox ?? []) as Out[]).filter((m) => this.owners.has(m.to)).map((m) => ({ ...m, id: m.id ?? randomUUID(), waited: true }));
     } catch {}
@@ -907,14 +911,22 @@ export class Hub {
     try {
       const d = await this.api!.hosts.list();
       const next = new Map<string, HostState>();
+      let seenChanged = false;
       for (const h of d.hosts) {
         if (!h.serverId || h.serverId === d.self?.serverId) continue;
         const up = h.enabled && h.status === "online";
         next.set(h.serverId, { serverId: h.serverId, label: h.label || h.serverId, enabled: h.enabled, status: h.status, ips: await this.addressesOf(h.targetDescription), lastOnlineAt: h.lastOnlineAt ? Date.parse(h.lastOnlineAt) || null : null });
-        if (up) this.offlineSince.delete(h.serverId);
-        else { if (!this.offlineSince.has(h.serverId)) this.offlineSince.set(h.serverId, t); this.dropClient(h.serverId); }
+        if (up) {
+          if (this.offlineSince.delete(h.serverId) || !this.seenUp.has(h.serverId)) { this.seenUp.add(h.serverId); seenChanged = true; }
+        } else {
+          // lastOnlineAt is when the host last connected, so it only stands in for a host never seen online here
+          const seen = next.get(h.serverId)!.lastOnlineAt;
+          if (!this.offlineSince.has(h.serverId)) { this.offlineSince.set(h.serverId, this.seenUp.has(h.serverId) ? t : seen ?? t); seenChanged = true; }
+          this.dropClient(h.serverId);
+        }
       }
       this.hosts = next;
+      if (seenChanged) this.persist();
       if (this.dirState === "failed") this.log("host directory readable again");
       this.dirState = "ok";
       this.dirFailedSince = null;
@@ -982,14 +994,14 @@ export class Hub {
   private offlineOf(agentId: string): { label: string; since: number } | null {
     const own = this.owners.get(agentId);
     if (!own) return null;
-    if (this.dirState === "unread") return { label: own.label, since: this.bootAt };
+    if (this.dirState === "unread") return { label: own.label, since: this.offlineSince.get(own.serverId) ?? this.bootAt };
     if (this.dirState === "failed") return { label: own.label, since: this.dirFailedSince ?? this.bootAt };
     const h = this.hosts.get(own.serverId);
     if (!h) {
       if (!this.offlineSince.has(own.serverId)) this.offlineSince.set(own.serverId, this.now());
       return { label: own.label, since: this.offlineSince.get(own.serverId)! };
     }
-    if (!h.enabled || h.status !== "online") return { label: h.label, since: h.lastOnlineAt ?? this.offlineSince.get(h.serverId) ?? this.bootAt };
+    if (!h.enabled || h.status !== "online") return { label: h.label, since: this.offlineSince.get(h.serverId) ?? this.bootAt };
     const lf = this.listFailed.get(h.serverId);
     return lf != null ? { label: h.label, since: lf } : null;
   }
