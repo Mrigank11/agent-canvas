@@ -28,7 +28,7 @@ type HostState = { serverId: string; label: string; enabled: boolean; status: st
 /** The agent's host when it is not this daemon. */
 export type HostRef = { serverId: string; label: string };
 /** A message for a crew on another host, until its host has taken it. `id` is the Paseo message id: the host drops a repeat. */
-type Out = { id: string; to: string; text: string; at: number; /** the plugin's own message (recipe, reminder): never sent into a permission prompt */ auto?: boolean; /** it could not go at once */ waited?: boolean; done?: boolean };
+type Out = { id: string; to: string; text: string; at: number; /** the plugin's own message (recipe, reminder): sent as the plugin, and not while a permission prompt is open */ auto?: boolean; /** it could not go at once */ waited?: boolean; done?: boolean };
 /** What stands for a crew's key wherever a text is kept or shown. */
 const KEY_MARK = "‹canvas-key›";
 /** A crew on another host fires no hooks: one created this recently that has already had a turn counts as just started. One
@@ -40,6 +40,9 @@ export const HOST_TIMEOUT_MS = 6_000;
 class HostTimeout extends Error {}
 /** A send given up on: the host may still take it. */
 class MaybeSent extends Error {}
+/** Who the plugin's own messages to a crew on another host are from. A message with no sending agent is a person's: Paseo
+ * denies the permission prompts it meets, also one opened after it was sent and before the crew read it. */
+const PLUGIN_SENDER = "agent-canvas";
 /** The label Paseo puts on an agent started from another daemon: which one. */
 const PARENT_SERVER_LABEL = "paseo.parent-server-id";
 /** The host directory is read again for a keyed write when it is older than this, or, for an unknown address, than the second. */
@@ -783,7 +786,7 @@ export class Hub {
     if (!(await this.claim(row, own))) return this.owners.has(m.to) ? "held" : "gone";
     if ((m.auto || m.waited) && waitsForPermission(row)) return "held";
     try {
-      await this.within("sending", this.hostClient(own.serverId).then((c) => c.agents.ref(m.to).send(this.unveil(m.to, m.text), { activeTurnBehavior: "steer", messageId: m.id })));
+      await this.within("sending", this.hostClient(own.serverId).then((c) => c.agents.ref(m.to).send(this.unveil(m.to, m.text), { activeTurnBehavior: "steer", messageId: m.id, ...(m.auto ? { sourceAgentId: PLUGIN_SENDER } : {}) })));
     } catch (e) {
       const why = (e as Error).message;
       // the host took an earlier attempt and cannot say what became of it: once is better than twice

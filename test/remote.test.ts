@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { renderCanvas } from "../server/html.ts";
 import { statusPlan } from "../shared/plan.ts";
+import { recipe } from "../server/recipe.ts";
 import { CANVAS, LAST_ONLINE, MAC, agent, daemon, dir, hostRow, setOnline, standard, stopAll, up, mk, wait, type Daemon } from "./fixtures/hosts.ts";
 
 after(stopAll);
@@ -341,6 +342,13 @@ test("image: <Image> and Markdown images are refused for a Mac crew; drawings st
   assert.doesNotMatch(h.source("M1")!, /shot\.png/, "nothing changed");
   const loc = h.set("L1", `<Canvas title="t"><Image id="i" src="shot.png" alt="a" /></Canvas>`);
   assert.doesNotMatch(((loc as any).errors ?? []).join("\n"), /another machine/);
+});
+
+// Paseo shows an agent's message with XML entities, and the recipe is full of quotes
+test("the recipe for a crew on another machine says to read XML entities as characters", () => {
+  const far = recipe("http://100.64.1.10:6790/api/canvas/M1", undefined, "k".repeat(64));
+  assert.match(far, /XML entities \(quot, apos, lt, gt, amp\)/);
+  assert.doesNotMatch(recipe("http://127.0.0.1:6790/api/canvas/L1"), /XML entities/);
 });
 
 test("the brief snippet tells a crew on another machine to use the commands the plugin sends it", async () => {

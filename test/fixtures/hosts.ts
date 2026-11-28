@@ -2,6 +2,8 @@
 // - agents.list pages (limit/cursor), leaves archived agents out, and shows background ones only with filter.includeBackground;
 // - ref().refresh() of an unknown agent is null, not an error, and ref().current() of a fresh ref is null;
 // - a message sent to an archived agent UNARCHIVES it;
+// - a message sent without sourceAgentId is a person's: it denies the permission prompts the agent has open, and those it
+//   opens before it reads the message. One sent with it is an agent's and denies none;
 // - a message id already delivered is accepted again without delivering (the daemon's message receipts);
 // - reading the timeline of an agent that is not loaded (listed closed) LOADS it.
 import { mkdtempSync } from "node:fs";
@@ -10,7 +12,7 @@ import { join } from "node:path";
 import { Hub, type HubOptions } from "../../server/hub.ts";
 
 export type A = { id: string; title: string; status: string; cwd: string; workspaceId: string; labels: Record<string, string>; archivedAt?: string | null; updatedAt?: string; createdAt?: string; background?: boolean; hidden?: boolean; pendingPermissions?: unknown[]; attentionReason?: string | null };
-export type Sent = { to: string; text: string; messageId?: string };
+export type Sent = { to: string; text: string; messageId?: string; sourceAgentId?: string };
 
 /** One fake daemon's agent API: the agents it holds, what was delivered to them, and switches to make calls fail. */
 export function agentsApi(list: A[]) {
@@ -53,7 +55,7 @@ export function agentsApi(list: A[]) {
       ref: (id: string) => ({
         current: () => null,
         refresh: async () => { if (st.holdRefresh) await st.holdRefresh; guard(); if (st.refreshFails) throw new Error("refresh failed"); const a = agents.get(id); return a ? { agent: { ...a } } : null; },
-        send: async (text: string, options?: { messageId?: string }) => {
+        send: async (text: string, options?: { messageId?: string; sourceAgentId?: string }) => {
           if (st.holdSend) await st.holdSend;
           guard();
           if (st.sendFails) throw new Error("send failed");
@@ -63,7 +65,7 @@ export function agentsApi(list: A[]) {
           if (options?.messageId && receipts.has(`${id}:${options.messageId}`)) return;
           if (a.archivedAt) { a.archivedAt = null; st.unarchived.push(id); }
           if (options?.messageId) receipts.add(`${id}:${options.messageId}`);
-          st.sent.push({ to: id, text, messageId: options?.messageId });
+          st.sent.push({ to: id, text, messageId: options?.messageId, sourceAgentId: options?.sourceAgentId });
           if (st.loseReply) throw new Error("Timed out waiting for the reply");
         },
         timeline: {

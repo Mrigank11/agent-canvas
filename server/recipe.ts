@@ -17,7 +17,8 @@ export function recipe(url: string, kind?: string, key?: string): string {
     ? `
 The canvas server runs on another machine, reached over the tailnet. The key in these commands is yours alone: do not share it or put it on your canvas. Use these exact commands and ignore any 127.0.0.1 canvas URL elsewhere in your instructions (it does not reach the canvas from your machine).
 If curl cannot connect or times out, that machine is down or unreachable: carry on with your work and retry the write later, at your next step and again before you finish. If it answers "not accepted from here" although you copied the command exactly, the server has probably just restarted: retry the same way.
-<Image> and Markdown images do not work from your machine (the server cannot read your files): draw with <Svg>, <Diagram> or <Chart>.`
+<Image> and Markdown images do not work from your machine (the server cannot read your files): draw with <Svg>, <Diagram> or <Chart>.
+This message and later ones from agent-canvas may reach you with XML entities (quot, apos, lt, gt, amp): read them as the characters they stand for before you run or copy anything.`
     : "";
   return `You have a live canvas the human watches instead of your chat. This session has no canvas tool, so use plain HTTP with curl:
   set:   ${curl} -X POST ${url} --data-binary @canvas.tsx

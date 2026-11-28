@@ -323,6 +323,29 @@ test("recipe: a crew created moments ago whose first turn already ended gets it"
   assert.equal(mac(d).sent.length, 1);
 });
 
+// a person's message denies a permission prompt, also one the crew opens after the send and before it reads the message
+test("the plugin's own messages go as an agent's, so they cannot deny a Mac crew's permission prompt", async () => {
+  const { h, d } = await stale();
+  const sentRecipe = (h as any).recipeSent.has("M1");
+  assert.ok(sentRecipe);
+  await h.refresh("M1");
+  await wait();
+  assert.equal(reminders(d).length, 1);
+  assert.equal(mac(d).sent.find((s) => s.text.startsWith("Canvas reminder"))!.sourceAgentId, "agent-canvas");
+  const fresh = onMac(agent("M1", { canvas: "on" }, "running"));
+  await up(fresh, { remote, recipe });
+  await wait();
+  assert.equal(mac(fresh).sent[0].sourceAgentId, "agent-canvas");
+});
+
+test("a human's pick for a Mac crew goes as the human's, as it does for a local crew", async () => {
+  const d = standard();
+  const h = await up(d);
+  h.set("M1", CANVAS);
+  await h.answer("M1", "db", "pg");
+  assert.equal(mac(d).sent[0].sourceAgentId, undefined);
+});
+
 test("recipe: waits for a permission prompt to close", async () => {
   const d = onMac(agent("M1", { canvas: "on" }, "running", { pendingPermissions: [{ id: "p" }] }));
   const h = await up(d, { remote, recipe });
