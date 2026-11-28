@@ -180,6 +180,11 @@ test("offline: the card and the page date the status line and drop what only a l
   const busy = { ...v, runState: "running" as const, activity: { kind: "shell" as const, name: "Bash", command: "npm test", startedAt: 4_999_000 } };
   assert.ok(statusPlan({ ...busy, hostOffline: undefined }, 5_000_000).activity, "the same view online has a Now row");
   assert.equal(statusPlan(busy, 5_000_000).activity, null);
+  // nor is a finished background job said to be about to be picked up
+  const finished = { ...v, runState: "idle" as const, lastActivityAt: 4_990_000, background: [{ id: "j1", kind: "shell" as const, command: "sleep 45", state: "done" as const, startedAt: 4_991_000, endedAt: 4_999_000 }] };
+  const said = (x: typeof finished) => statusPlan(x, 5_000_000).facts.some((f) => /will pick it up/.test(f.text));
+  assert.ok(said({ ...finished, hostOffline: undefined }), "online it says so");
+  assert.ok(!said(finished));
 });
 
 test("online: the status line reads as it did", async () => {

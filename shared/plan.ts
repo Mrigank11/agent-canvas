@@ -269,7 +269,7 @@ export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updated
   // the Now row says what is running; the old one-line fact stays only for a view that carries no structured activity
   if (view.currentTool && !view.activity && !away) facts.push({ text: `running ${oneLine(view.currentTool)}`, signal: "run" });
   // a job that finished while the agent was idle and has not woken it yet
-  const fin = run === "idle" ? jobs.filter((j) => j.state === "done" && j.endedAt != null && j.endedAt > view.lastActivityAt).sort((a, b) => b.endedAt! - a.endedAt!)[0] : undefined;
+  const fin = !view.hostOffline && run === "idle" ? jobs.filter((j) => j.state === "done" && j.endedAt != null && j.endedAt > view.lastActivityAt).sort((a, b) => b.endedAt! - a.endedAt!)[0] : undefined;
   if (fin) facts.unshift({ text: `Background job finished ${ago(now - fin.endedAt!)} ago · agent will pick it up` });
   if (verdict.longStep) facts.push({ text: `in a long step · ${ago(verdict.longStep.seconds * 1000)}`, signal: "run" });
   facts.push({ text: `active ${ago(now - view.lastActivityAt)} ago` });
