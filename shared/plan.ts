@@ -239,8 +239,10 @@ export function backgroundPlan(view: Pick<CanvasView, "background" | "runState">
 export type StatusPlan = {
   signal: Tone;
   label: Verdict["label"];
-  /** "Paseo: idle" */
+  /** "Paseo: idle", or "mac offline". */
   run: string;
+  /** The agent's host is offline: the label is the last one seen. */
+  seen: boolean;
   /** Line 2: the lead (needs-you) first, then facts. */
   lead: string | null;
   /** hot for "needs you", run for "Waiting on 2 background jobs" */
@@ -254,7 +256,7 @@ export type StatusPlan = {
   background: BackgroundPlan | null;
 };
 
-export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updatedAt" | "callsNow" | "callsAtUpdate" | "currentTool" | "lastActivityAt" | "activity" | "recent" | "background">, now: number, runOverride?: CanvasView["runState"], jobCap: number = BG_CAP.wide): StatusPlan {
+export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updatedAt" | "callsNow" | "callsAtUpdate" | "currentTool" | "lastActivityAt" | "activity" | "recent" | "background"> & Partial<Pick<CanvasView, "hostOffline">>, now: number, runOverride?: CanvasView["runState"], jobCap: number = BG_CAP.wide): StatusPlan {
   const run = runOverride ?? view.runState;
   const jobs = visibleJobs({ background: view.background, runState: run }, now);
   const bg = bgFacts(jobs, run, now);
@@ -262,9 +264,10 @@ export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updated
   const verdict = checkHonesty(view.tree, { runState: run, canvasUpdatedAt: view.updatedAt, toolCallsSinceUpdate: calls, now, background: bg, runningCall: view.activity ? { name: view.activity.name, startedAt: view.activity.startedAt } : null });
   const asks = summarize(view.tree).openAsks;
   const facts: StatusPlan["facts"] = [];
-  const activity = activityPlan(view, now);
+  const away = view.hostOffline;
+  const activity = away ? null : activityPlan(view, now);
   // the Now row says what is running; the old one-line fact stays only for a view that carries no structured activity
-  if (view.currentTool && !view.activity) facts.push({ text: `running ${oneLine(view.currentTool)}`, signal: "run" });
+  if (view.currentTool && !view.activity && !away) facts.push({ text: `running ${oneLine(view.currentTool)}`, signal: "run" });
   // a job that finished while the agent was idle and has not woken it yet
   const fin = run === "idle" ? jobs.filter((j) => j.state === "done" && j.endedAt != null && j.endedAt > view.lastActivityAt).sort((a, b) => b.endedAt! - a.endedAt!)[0] : undefined;
   if (fin) facts.unshift({ text: `Background job finished ${ago(now - fin.endedAt!)} ago · agent will pick it up` });
@@ -273,16 +276,17 @@ export function statusPlan(view: Pick<CanvasView, "tree" | "runState" | "updated
   facts.push({ text: view.updatedAt == null ? "canvas never written (auto canvas)" : `canvas updated ${ago(now - view.updatedAt)} ago` });
   facts.push({ text: `${calls} tool call${calls === 1 ? "" : "s"} since` });
   return {
-    signal: signalFor(verdict.label),
+    signal: away ? "idle" : signalFor(verdict.label),
     label: verdict.label,
-    run: `Paseo: ${run}`,
+    run: away ? `${away.label} offline` : `Paseo: ${run}`,
+    seen: !!away,
     lead: verdict.needsYou ? (asks > 1 ? `Waiting on ${asks} answers` : "Waiting for your answer") : verdict.waitingOn > 0 ? `Waiting on ${plural(verdict.waitingOn, "background job")}` : null,
     facts,
     leadSignal: verdict.needsYou ? "hot" : "run",
     flags: visibleFlags(verdict.flags).map((f) => ({ signal: flagSignal(f), glyph: FLAG_GLYPH[flagSignal(f)], text: f.text })),
     dim: verdict.dim,
     activity,
-    background: backgroundPlan({ background: view.background, runState: run }, now, jobCap),
+    background: away ? null : backgroundPlan({ background: view.background, runState: run }, now, jobCap),
   };
 }
 

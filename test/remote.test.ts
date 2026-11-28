@@ -4,6 +4,8 @@ import { test, after } from "node:test";
 import { join } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { renderCanvas } from "../server/html.ts";
+import { statusPlan } from "../shared/plan.ts";
 import { CANVAS, LAST_ONLINE, MAC, agent, daemon, dir, hostRow, setOnline, standard, stopAll, up, mk, wait, type Daemon } from "./fixtures/hosts.ts";
 
 after(stopAll);
@@ -161,6 +163,34 @@ test("offline: a restored canvas of an offline host's crew is kept, and marked w
   assert.match(h.source("M1")!, /Picking a database/);
   // the host was seen online, so "since" is when it was first seen gone: its lastOnlineAt is when it last CONNECTED
   assert.deepEqual(h.summary("M1")!.hostOffline, { label: "mac", since: 5_000_000 });
+});
+
+test("offline: the card and the page date the status line and drop what only a live crew has", async () => {
+  const { h } = await restoredWith((d) => setOnline(d, MAC, false));
+  const v = h.view("M1")!;
+  const label = h.summary("M1")!.verdict.label;
+  assert.deepEqual(v.hostOffline, { label: "mac", since: 5_000_000 });
+  for (const embed of [true, false]) {
+    const html = renderCanvas(v, 5_000_000, { embed });
+    assert.ok(html.includes(`Last seen: ${label}`), `embed=${embed}`);
+    assert.ok(html.includes("mac offline"));
+    assert.doesNotMatch(html, /Paseo: /);
+  }
+  // a tool that was running when the link dropped is not shown as running now
+  const busy = { ...v, runState: "running" as const, activity: { kind: "shell" as const, name: "Bash", command: "npm test", startedAt: 4_999_000 } };
+  assert.ok(statusPlan({ ...busy, hostOffline: undefined }, 5_000_000).activity, "the same view online has a Now row");
+  assert.equal(statusPlan(busy, 5_000_000).activity, null);
+});
+
+test("online: the status line reads as it did", async () => {
+  const d = standard();
+  const h = await up(d);
+  assert.equal(h.set("M1", CANVAS).ok, true);
+  const v = h.view("M1")!;
+  assert.equal(v.hostOffline, undefined);
+  const html = renderCanvas(v, Date.now(), { embed: true });
+  assert.match(html, /Paseo: /);
+  assert.doesNotMatch(html, /Last seen|mac offline/);
 });
 
 test("offline: since is when the host was first seen gone, and survives a restart; a host never seen online uses its lastOnlineAt", async () => {

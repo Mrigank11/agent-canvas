@@ -1388,7 +1388,7 @@ export class Hub {
     try {
       mkdirSync(dir, { recursive: true });
       const tmp = join(dir, `${agentId}.json.tmp`);
-      writeFileSync(tmp, JSON.stringify({ archivedAt: this.now(), rev: this.revs.get(agentId) ?? 0, host: this.owners.get(agentId), view: { ...v, runState: "closed", activity: null, currentTool: null } }));
+      writeFileSync(tmp, JSON.stringify({ archivedAt: this.now(), rev: this.revs.get(agentId) ?? 0, host: this.owners.get(agentId), view: { ...v, runState: "closed", activity: null, currentTool: null, hostOffline: undefined } }));
       renameSync(tmp, join(dir, `${agentId}.json`));
     } catch (e) { this.log(`snapshot of ${agentId} failed: ${(e as Error).message}`); }
     this.pruneArchive();
@@ -1471,6 +1471,7 @@ export class Hub {
       lastActivityAt: l.lastActivityAt,
       url: `${this.o.publicBase}/a/${agentId}`,
       agentUrl: this.o.agentLink?.(agentId, this.owners.get(agentId)?.serverId ?? null) ?? null,
+      ...(() => { const off = this.offlineOf(agentId); return off ? { hostOffline: off } : {}; })(),
     };
   }
 

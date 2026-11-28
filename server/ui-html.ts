@@ -108,7 +108,7 @@ export function backgroundGroup(b: BackgroundPlan, foldPrefix?: string): string 
 export function statusLine(p: StatusPlan, foldPrefix?: string): string {
   const facts = p.facts.map((f) => `<span${f.signal ? ` class="c-${f.signal}"` : ""}>${esc(f.text)}</span>`);
   const l2 = [...(p.lead ? [`<b class="c-${p.leadSignal}">${esc(p.lead)}</b>`] : []), ...facts].join('<span class="sep"> · </span>');
-  return `<div class="statusline"><div class="l1">${badge(p.signal, p.label, p.signal === "ok" ? "check" : "dot")}${meta(p.run)}</div>${p.activity ? activityRow(p.activity, foldPrefix) : ""}${p.background ? backgroundGroup(p.background, foldPrefix) : ""}<div class="meta l2">${l2}</div>${p.flags.map(flagLine).join("")}</div>`;
+  return `<div class="statusline"><div class="l1">${badge(p.signal, p.seen ? `Last seen: ${p.label}` : p.label, p.signal === "ok" ? "check" : "dot")}${meta(p.run)}</div>${p.activity ? activityRow(p.activity, foldPrefix) : ""}${p.background ? backgroundGroup(p.background, foldPrefix) : ""}<div class="meta l2">${l2}</div>${p.flags.map(flagLine).join("")}</div>`;
 }
 
 // ---------- component CSS (var(--…) only) ----------

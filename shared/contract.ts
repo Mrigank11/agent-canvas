@@ -60,6 +60,8 @@ export const canvasView = z.object({
   url: z.string(),
   /** The agent in the Paseo web UI (deep link), when the daemon serves one. */
   agentUrl: z.string().nullable(),
+  /** Its Paseo host is offline since then (ms): everything here is what was last seen. */
+  hostOffline: z.object({ label: z.string(), since: z.number() }).optional(),
 });
 export type CanvasView = z.output<typeof canvasView>;
 
