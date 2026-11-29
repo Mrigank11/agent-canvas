@@ -106,3 +106,4 @@ Built: the vocabulary (Canvas, Bluf, Steps/Step, Progress, Metric, Decision, Ask
 - **Charts** draw as bars on native (no SVG in the plugin UI kit); the browser draws a real line chart.
 - Only Claude agents were tried; per-provider MCP support is untested. Every agent on the daemon gets an auto canvas (no per-agent opt-out yet). Not built: `<Html src>`, canvas-line comments, firstmate integration (phase 5), the upstream drafts.
 - `skill/agent-canvas/SKILL.md` is written but not installed anywhere; the tool descriptions carry the same guidance.
+- **Crews on other hosts** (README, "Crews on other hosts") are covered by tests against a fake daemon only, not run against a real second host. No images from them; a queued answer already shows as answered on the canvas.

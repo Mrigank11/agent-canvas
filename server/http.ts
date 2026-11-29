@@ -7,8 +7,11 @@ import { page, renderCanvas, renderIndex, esc, type RenderCtx } from "./html.ts"
 import { HASH_RE } from "./render/assets.ts";
 import { callTool, handleRpc } from "./mcp.ts";
 import { fmCss } from "./fm-css.ts";
+import { agentKey } from "./bind.ts";
 
 const MAX_BODY = 256_000;
+/** The one answer to a refused request from another machine: it does not say which check failed. */
+const FAR_REFUSED = "not accepted from here. Send the x-canvas-key header exactly as in your canvas commands; if the canvas server restarted a moment ago, retry shortly";
 
 function body(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -42,6 +45,8 @@ export type HttpOptions = {
   key?: string | null;
   /** The token the served pages carry for their own buttons (x-canvas-token). A per-process secret that only a page load reveals. */
   pageToken?: string;
+  /** The address a request came from: the TCP peer, never a forwarded header. Tests inject it. */
+  peer?: (req: IncomingMessage) => string | undefined;
 };
 /** One or more listeners sharing a handler. */
 export type Listener = { servers: Server[]; ports: number[]; close(): void; closeAllConnections(): void };
@@ -50,8 +55,24 @@ export function startHttp(hub: Hub, port: number, hosts: string | string[], log:
   const ctx: RenderCtx = { svg: (h) => hub.assets.inlineSvg(h) };
   const pageToken = opts.pageToken ?? "";
   const key = opts.key ?? null;
-  /** Writes (agents' canvas calls, a relay delivery, the fm read API) are accepted from this machine only. */
-  const local = (req: IncomingMessage, res: ServerResponse) => isLocalPeer(req.socket.remoteAddress) || (json(res, 403, { ok: false, error: "this endpoint is for the machine it runs on" }), false);
+  const peer = opts.peer ?? ((req: IncomingMessage) => req.socket.remoteAddress);
+  const here = (req: IncomingMessage) => isLocalPeer(peer(req));
+  /** Writes (agents' canvas calls, a relay delivery, the fm read API) are accepted from this machine only; a crew on another host has one way in, to its own canvas (crewOnHost). */
+  const local = (req: IncomingMessage, res: ServerResponse) => here(req) || (json(res, 403, { ok: false, error: "this endpoint is for the machine it runs on" }), false);
+  /**
+   * A request from another machine for one crew's canvas: its key (x-canvas-key, an HMAC of its agent id under the relay key),
+   * sent from the address of a registered, enabled, online host that has that agent. The key is checked first, so a stranger
+   * causes no host to be asked anything; all of it before the body is read.
+   */
+  const crewOnHost = async (req: IncomingMessage, agentId: string): Promise<boolean> => {
+    const got = header(req, "x-canvas-key");
+    if (!key || !got || !same(got, agentKey(key, agentId))) return false;
+    try {
+      for (const h of await hub.hostsAt(peer(req))) if (await hub.existsOn(h.serverId, agentId)) return true;
+    } catch (e) { log(`remote canvas check failed: ${(e as Error).message}`); }
+    return false;
+  };
+  const refuseFar = (res: ServerResponse) => { res.setHeader("connection", "close"); json(res, 403, { ok: false, error: FAR_REFUSED }); };
   /** The relay key, in x-canvas-key. 401 when absent, 403 when wrong. */
   const keyed = (req: IncomingMessage, res: ServerResponse) => {
     const got = header(req, "x-canvas-key");
@@ -76,7 +97,13 @@ export function startHttp(hub: Hub, port: number, hosts: string | string[], log:
         g = m(/^\/frag\/([\w-]+)$/);
         if (g) { const v = hub.view(g[1]); return v ? send(res, 200, "text/html", renderCanvas(v, now(), ctx)) : send(res, 404, "text/plain", ""); }
         g = m(/^\/api\/canvas\/([\w-]+)$/);
-        if (g) { const a = await hub.resolve(g[1]); return send(res, 200, "text/plain", (a && hub.source(a)) ?? "No canvas yet."); }
+        if (g) {
+          const far = !here(req);
+          if (far && !(await crewOnHost(req, g[1]))) return refuseFar(res);
+          // from another machine the path names the agent itself: creation tokens are this daemon's
+          const a = far ? g[1] : await hub.resolve(g[1]);
+          return send(res, 200, "text/plain", (a && hub.source(a)) ?? "No canvas yet.");
+        }
         // For the first mate's deck (this machine only): per-agent summaries, the embeddable card and its stylesheet.
         if (path === "/api/fm/summary") {
           if (!local(req, res)) return;
@@ -111,6 +138,9 @@ export function startHttp(hub: Hub, port: number, hosts: string | string[], log:
       }
 
       if (req.method === "POST" || req.method === "PUT") {
+        const canvas = m(/^\/api\/canvas\/([\w-]+)(\/patch)?$/);
+        const far = !!canvas && !here(req);
+        if (far && (req.method !== "POST" || !(await crewOnHost(req, canvas![1])))) return refuseFar(res);
         const raw = await body(req);
         let g = m(/^\/mcp\/([\w-]+)$/);
         if (g) {
@@ -122,10 +152,9 @@ export function startHttp(hub: Hub, port: number, hosts: string | string[], log:
           return json(res, 200, out);
         }
         // plain HTTP for agents without the MCP tool (existing agents enabled from the pill): curl --data-binary @-
-        g = m(/^\/api\/canvas\/([\w-]+)(\/patch)?$/);
+        g = canvas;
         if (g) {
-          if (!local(req, res)) return;
-          const agentId = await hub.resolve(g[1]);
+          const agentId = far ? g[1] : await hub.resolve(g[1]);
           if (!agentId) return json(res, 404, { ok: false, errors: ["no such agent (or a creation token not attached to one yet)"] });
           if (g[2]) {
             let ops: PatchOp[];

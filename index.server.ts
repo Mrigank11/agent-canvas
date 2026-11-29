@@ -7,7 +7,7 @@ import { DEFAULT_POLICY, ENV_KEY, canvasSettings, parseOverride, type CanvasPoli
 import { Hub } from "./server/hub.ts";
 import { agentDeepLink } from "./shared/links.ts";
 import { startHttp } from "./server/http.ts";
-import { bindHosts, relayKey } from "./server/bind.ts";
+import { agentKey, bindHosts, relayKey, remoteBase } from "./server/bind.ts";
 import { randomBytes } from "node:crypto";
 import { configDirs, resolveUrls } from "./server/urls.ts";
 import { recipe } from "./server/recipe.ts";
@@ -38,27 +38,37 @@ export default function contribute(server: PluginServerContext) {
   log(`links point at ${PUBLIC} (app ${APP})`);
   // Host-wide defaults (Settings > Plugins > Agent canvas). Kept in memory; every change re-derives the views.
   let policy: CanvasPolicy = DEFAULT_POLICY;
+  const key = relayKey(join(home, "agent-canvas", "relay.key"));
+  // Where crews on other Paseo hosts write: env, then the setting (null until the settings are read), then the tailnet address.
+  let remoteSetting: string | null = null;
+  const remoteUrl = () => (remoteSetting === null && !process.env.AGENT_CANVAS_REMOTE_URL ? null : remoteBase([process.env.AGENT_CANVAS_REMOTE_URL, remoteSetting ?? ""], BIND, PORT));
+  const useRemoteSetting = (value: string) => {
+    remoteSetting = value;
+    for (const [from, v] of [["AGENT_CANVAS_REMOTE_URL", process.env.AGENT_CANVAS_REMOTE_URL], ["the remote URL setting", value]]) if (v && !remoteBase([v], [], 0)) log(`${from} is not a plain http(s) URL: ignored`);
+    log(`crews on other hosts write to ${remoteUrl() ?? "nowhere (no tailnet address here: set AGENT_CANVAS_REMOTE_URL)"}`);
+  };
   const hub = new Hub({
     log,
     stateFile: join(home, "agent-canvas", "state.json"),
     publicBase: PUBLIC,
     localBase: LOCAL,
-    agentLink: (id) => agentDeepLink(APP, serverId(home), id),
+    agentLink: (id, host) => agentDeepLink(APP, host ?? serverId(home), id),
     policy: () => policy,
-    recipe: (id) => recipe(`${LOCAL}/api/canvas/${id}`),
+    recipe: (id, far) => (far ? recipe(far.url, undefined, far.key) : recipe(`${LOCAL}/api/canvas/${id}`)),
+    remote: { get base() { return remoteUrl(); }, key: (id) => agentKey(key, id) },
   });
   const settings = server.registerSettings(canvasSettings);
   const applySettings = (st: Awaited<ReturnType<typeof settings.read>>) => {
     if (st.status !== "ready") { log(`settings invalid (${st.error}); using defaults`); policy = DEFAULT_POLICY; }
     else policy = { defaultOn: st.values.defaultOn, autoCanvas: st.values.autoCanvas };
     log(`policy: tools for all agents ${policy.defaultOn ? "ON" : "off"}, auto canvas ${policy.autoCanvas ? "on" : "OFF"}`);
+    useRemoteSetting(st.status === "ready" ? st.values.remoteUrl : "");
     hub.policyChanged();
   };
-  void settings.read().then(applySettings).catch((e) => log(`settings read failed: ${e?.message ?? e}`));
+  void settings.read().then(applySettings).catch((e) => { log(`settings read failed: ${e?.message ?? e}`); useRemoteSetting(""); });
   const unsubSettings = settings.subscribe(applySettings);
   log(`starting (pid ${process.pid}, daemon home ${home})`);
   let http: Awaited<ReturnType<typeof startHttp>> | null = null;
-  const key = relayKey(join(home, "agent-canvas", "relay.key"));
   startHttp(hub, PORT, BIND, log, Date.now, { key, pageToken: randomBytes(16).toString("hex") }).then((s) => (http = s)).catch((e) => log(`http failed: ${e?.message ?? e}`));
 
   // The canvas tools are injected at creation for agents with AGENT_CANVAS=on, or for every agent when the global switch is on

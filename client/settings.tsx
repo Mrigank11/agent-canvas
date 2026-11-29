@@ -1,12 +1,14 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
-import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { useRef } from "react";
 import { Text } from "react-native";
 import { canvasSettings, ENV_KEY, LABEL_KEY } from "../shared/config";
 
 /** Settings > Plugins > Agent canvas: the host-wide defaults. A per-agent override always beats these. */
 export function CanvasSettings({ theme }: PluginSurfaceProps) {
   const s = useSettings(canvasSettings);
+  const typed = useRef<string | null>(null);
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 } as const;
   if (s.status === "loading") return <Text style={muted}>Loading…</Text>;
   if (s.status === "error") return <Text style={muted}>Could not read the settings: {s.error}</Text>;
@@ -32,6 +34,19 @@ export function CanvasSettings({ theme }: PluginSurfaceProps) {
           />
         </SettingsCard>
         {s.saveError ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{s.saveError}</Text> : null}
+      </SettingsSection>
+      <SettingsSection title="Crews on other hosts">
+        <SettingsCard>
+          <SettingsInput
+            label="Canvas URL for other machines"
+            hint="What crews on other Paseo hosts write to. Empty: this machine's tailnet address. The AGENT_CANVAS_REMOTE_URL variable beats this."
+            placeholder="http://100.x.y.z:6790"
+            initialValue={v.remoteUrl}
+            disabled={s.saving}
+            onChangeText={(text) => (typed.current = text)}
+          />
+          <SettingsAction label="Save the URL" actionLabel="Save" disabled={s.saving} onPress={() => void s.save({ ...v, remoteUrl: (typed.current ?? v.remoteUrl).trim() }, s.revision)} />
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title="Per-agent override">
         <SettingsCard>

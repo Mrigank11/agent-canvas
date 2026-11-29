@@ -77,10 +77,28 @@ What the plugin can see (Paseo 0.12, Claude Code only): the start from Claude's 
 **Final canvas.** When an agent is archived its last view is written to `<daemon home>/agent-canvas/archive/<agentId>.json` (instead of being dropped) and pruned after 30 days. It is what `summary` and `card?archived=1` read once the agent is gone.
 
 **Write hardening.**
-- `POST /api/canvas/<key>` and `/mcp/<key>` resolve `<key>` to a creation token or to an agent id Paseo knows (not archived); anything else is 404. They are accepted from this machine only.
+- `POST /api/canvas/<key>` and `/mcp/<key>` resolve `<key>` to a creation token or to an agent id Paseo knows (not archived); anything else is 404. They are accepted from this machine only, except a crew on another Paseo host writing its own canvas (see "Crews on other hosts").
 - `POST /api/answer` needs the page token (`x-canvas-token`, a per-process secret the served pages carry, so a blind cross-site or script POST fails) or the relay key; 401 with neither, 403 with a wrong one. The read pages stay open on the tailnet.
 - The relay key is minted on first start at `<daemon home>/agent-canvas/relay.key` (0600).
 - Listening: `127.0.0.1` plus the tailnet address (the Tailscale CGNAT range) by default, not `0.0.0.0`. `AGENT_CANVAS_BIND` takes a comma-separated list (`0.0.0.0` for every interface, as before).
+
+## Crews on other hosts
+
+An agent of ours on another host registered with this daemon (`api.hosts`, Paseo 0.17.4) gets a canvas like a local one: the same labels, recipe, reminders, answers and relay (`canvas.relay` names a local agent). It writes over the tailnet with curl; there are no MCP tools for it, and `<Image>` and Markdown images are refused because the server cannot read its files. No hooks fire here for it, so a sweep (about every 20 s) lists each online host (every page, background workspaces included), reads run state and permission prompts, and takes an archived or deleted crew off the board with its final snapshot. A host that is offline, missing from the directory or failing to list removes nothing.
+
+**Whose crew.** An agent on another host is ours only if its label `paseo.parent-server-id` is this daemon's server id (`hosts.list().self.serverId`), or its `canvas.relay` label names a live agent on this daemon (the firstmate-deck uses the same rule). Any other is ignored completely: not shown or summarised, never sent anything, its timeline never read, its keyed writes refused. The sweep looks again, so a relay label added later claims it. Once claimed it stays ours, also when the relay agent is archived. A failed local lookup decides nothing.
+
+**Reading.** Reading a timeline loads an agent that is not loaded, so a remote crew's is read only while it is running, when it has changed since the last read, or, if never read, when it changed in the last 10 minutes; never while it is listed `closed`. What the card needs is saved with the plugin state, so a restart does not read it again.
+
+**Slow hosts.** Every call to another host is given up after 6 s (a sleeping host can still be listed online). An answer then reports `queued`, and the message is retried under the same id. The host links appear with the first hook or app call after a plugin start; until then remote writes are refused.
+
+**URL.** `AGENT_CANVAS_REMOTE_URL`, else the plugin setting "Canvas URL for other machines" (`remoteUrl`), else `http://<this machine's tailnet address>:<port>` when the server listens there. With none, no remote recipe or reminder is sent.
+
+**Writes.** From another machine only `POST /api/canvas/<agentId>`, `POST /api/canvas/<agentId>/patch` and `GET /api/canvas/<agentId>` are accepted, and only when all of these hold: the header `x-canvas-key` is the hex HMAC-SHA256 of the agent id under `relay.key`; the TCP peer is the address of a registered, enabled, online host (forwarded headers are ignored); and that host has that agent. Anything else is one 403 that does not say which check failed. A reverse proxy in front of the server would make every peer look local, so do not add one. Deleting `relay.key` rotates every key; running crews are not sent the new one by themselves (nor a changed URL).
+
+**Delivery.** Messages to a remote crew (recipe, answers, reminders) go over the host link. While the host is offline they wait in an outbox saved with the plugin state, in order and with a message id so a retry is not delivered twice; the answer call then returns `queued: true`. Queued messages and automatic ones are held while a permission prompt is open. The plugin's own messages (recipe, reminders) are sent as the agent `agent-canvas`, because Paseo treats a message with no sending agent as a person's and denies the permission prompts it meets, including one opened after it was sent; the crew may see such a message with XML entities, which the recipe tells it to read as characters. An answer is a person's, so it still replaces an open prompt, as on this machine. A reminder is never queued, and nothing is sent to an archived crew (that would unarchive it).
+
+**Summary fields.** `/api/fm/summary` adds `host: {serverId, label}` to a remote agent (archived ones too) and `hostOffline: {label, since}` (`since` in ms) while its host cannot be reached.
 
 ## Needs-you gate and stale reminder (labels)
 

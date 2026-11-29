@@ -6,7 +6,7 @@ A strip above every canvas is written by Paseo, not by the agent. It shows the r
 
 ## Setup
 
-Requires Paseo 0.12. Start an agent with the environment variable AGENT_CANVAS=on to give it the canvas tools. For an agent already running, use the Canvas pill in the composer. The browser view listens on port 6790 of the daemon machine (AGENT_CANVAS_PORT, AGENT_CANVAS_BIND and AGENT_CANVAS_PUBLIC_URL change this).
+Requires Paseo 0.12. Start an agent with the environment variable AGENT_CANVAS=on to give it the canvas tools. For an agent already running, use the Canvas pill in the composer. The browser view listens on port 6790 of the daemon machine (AGENT_CANVAS_PORT, AGENT_CANVAS_BIND and AGENT_CANVAS_PUBLIC_URL change this). Agents on other registered Paseo hosts write their own canvas to this machine over the tailnet with a per-agent key (README, "Crews on other hosts").
 
 ## Known limits
 

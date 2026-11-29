@@ -35,9 +35,12 @@ export const canvasSettings = defineSettings({
     defaultOn: z.boolean().default(false),
     /** Show a canvas built from the timeline for agents that never write one (and have no override). */
     autoCanvas: z.boolean().default(true),
+    /** The base URL crews on other Paseo hosts write their canvas to; empty: this machine's tailnet address. Env AGENT_CANVAS_REMOTE_URL beats it. */
+    remoteUrl: z.string().default(""),
   }),
 });
-export type CanvasPolicy = z.output<typeof canvasSettings.schema>;
+/** The settings that decide who gets a canvas. */
+export type CanvasPolicy = Pick<z.output<typeof canvasSettings.schema>, "defaultOn" | "autoCanvas">;
 export const DEFAULT_POLICY: CanvasPolicy = { defaultOn: false, autoCanvas: true };
 
 export type Override = "on" | "off";
